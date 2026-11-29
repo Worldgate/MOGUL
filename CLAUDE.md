@@ -624,6 +624,10 @@ requirements-gpu.txt = that + easyocr (GPU boxes like Saturn, RTX 3090; protosta
   [--monitor] [--root F] [--profile P] [--note T]` (checks the name on
   TMDB first, refuses duplicates), `watch list`, `watch remove NAME`
   (`--cast` etc. to pick when a name is on twice).
+- People are told apart by TMDB number, not name (2026-11-29: two
+  different "Frank Mills", 47001 and 174710, both wanted). Same name,
+  different number = both allowed (add says so); `watch remove 174710`
+  removes one. `movie count --not-watched` hides by number too.
 - `radarr update`: backs up first (`radarr_backup_before_update`; a failed
   backup stops the run, `--no-backup` skips). By default that backup is
   the quick export.json only: Radarr's zip takes 10-15 min on Mavrick's

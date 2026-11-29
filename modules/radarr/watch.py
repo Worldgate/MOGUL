@@ -148,8 +148,10 @@ def remove(args, data, path):
         raise SystemExit(f"'{wanted}' isn't on the watch list (see: mogul.py radarr watch list)")
     if len(hits) > 1:
         names = "\n  ".join(label(k, e) for k, e in hits)
-        raise SystemExit(f"'{wanted}' is on the list more than once; say which, e.g. "
-                         f"--cast or --director:\n  {names}")
+        raise SystemExit(f"'{wanted}' is on the list more than once; say which with the "
+                         f"TMDB number (the one in brackets), e.g. "
+                         f"mogul.py radarr watch remove {next((e['tmdb_id'] for _, e in hits if e.get('tmdb_id')), 'NUMBER')}"
+                         f", or --cast / --director:\n  {names}")
     kind, e = hits[0]
     data[kind].remove(e)
     save(path, data)
@@ -175,8 +177,16 @@ def add_entry(args, config, data, path):
             entry = {"name": pname, "tmdb_id": pid}
     except tmdb.BadKey as e:
         raise SystemExit(f"TMDB refused the API key: {e}. Check secrets.toml [tmdb].")
+    namesakes = []
     for e in data[kind]:
-        if same(e, entry["name"]) or (entry.get("tmdb_id") and e.get("tmdb_id") == entry["tmdb_id"]):
+        if entry.get("tmdb_id") and e.get("tmdb_id"):
+            # Both are TMDB people: only the number counts. Two different
+            # people can share a name (two Frank Mills).
+            if e["tmdb_id"] == entry["tmdb_id"]:
+                raise SystemExit(f"Already on the list: {label(kind, e)}")
+            if same(e, entry["name"]):
+                namesakes.append(e)
+        elif same(e, entry["name"]):
             raise SystemExit(f"Already on the list: {label(kind, e)}")
     for k in OPTIONAL:
         v = getattr(args, k, None)
@@ -186,6 +196,9 @@ def add_entry(args, config, data, path):
     data[kind].append(entry)
     save(path, data)
     print(f"Added {label(kind, entry)} to {path}")
+    for e in namesakes:
+        print(f"  (a different person with the same name is also on the list: {label(kind, e)};"
+              f" use the number to remove one: mogul.py radarr watch remove {entry['tmdb_id']})")
     print("Their movies get added on the next: mogul.py radarr update")
     return 0
 
