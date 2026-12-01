@@ -5,6 +5,8 @@
   mogul.py radarr watch    keep a list of actors / directors / studios to follow
   mogul.py radarr update   check everyone on the watch list, add their new movies
   mogul.py radarr backup   save Radarr's own backup zip + a readable export
+  mogul.py radarr move     have Radarr move movies (by actor, director, studio,
+                           title...) to another root folder, keeping track
 
 Settings: [movie] radarr_* in mogul.toml (address and root folder in
 mogul.local.toml). Key: secrets.toml [radarr] api_key.
@@ -20,6 +22,8 @@ ACTIONS = {
               "(backs Radarr up first). Meant to run monthly",
     "backup": "Save Radarr's own backup zip plus a readable export of its movies and settings "
               "into mogul_userdata/radarr/backup/",
+    "move": "Have Radarr move movies by actor, director, studio, genre or title to another "
+            "root folder (Radarr keeps track of where they went)",
 }
 
 
@@ -33,6 +37,9 @@ def run(action, args, config):
     if action == "backup":
         from . import backup
         return backup.run(args, config)
+    if action == "move":
+        from . import move
+        return move.run(args, config)
     raise SystemExit(f"radarr has no action '{action}'. Actions: {', '.join(ACTIONS)}")
 
 
@@ -138,3 +145,35 @@ def add_arguments(action, parser):
                             help="skip Radarr's own backup zip, just save the export")
         parser.add_argument("--keep", type=int, metavar="N",
                             help="keep the newest N backups (default: radarr_backup_keep; 0 = all)")
+    elif action == "move":
+        w = "repeatable; same option twice = either, different options = all"
+        parser.add_argument("--to", required=True, metavar="FOLDER",
+                            help="Radarr root folder to move them to, as Radarr sees it "
+                                 "(e.g. /qnap/movies-adult; add it in Radarr first: "
+                                 "Settings > Media Management > Root Folders)")
+        parser.add_argument("--cast", action="append", metavar="NAME",
+                            help=f"actor, name or TMDB person number ({w})")
+        parser.add_argument("--director", action="append", metavar="NAME",
+                            help=f"director, name or TMDB person number ({w})")
+        parser.add_argument("--crew", action="append", metavar="NAME",
+                            help=f"anyone in the crew, any job ({w})")
+        parser.add_argument("--studio", action="append", metavar="NAME",
+                            help=f"studio as Radarr shows it, * = wildcard ({w})")
+        parser.add_argument("--genre", action="append", metavar="NAME", help=f"genre ({w})")
+        parser.add_argument("--title", action="append", metavar="TEXT",
+                            help=f'title or original title, * = wildcard, e.g. "*Emman*" ({w})')
+        parser.add_argument("--tmdb", action="append", metavar="ID",
+                            help="these TMDB movie numbers (several = 123,456)")
+        parser.add_argument("--from", dest="source", metavar="FOLDER",
+                            help="only movies now in this Radarr root folder")
+        parser.add_argument("--top", type=int, metavar="N",
+                            help="with --cast: only movies where they're billed #N or higher "
+                                 "(default: any billing)")
+        parser.add_argument("--tag", action="append", metavar="LABEL",
+                            help="add this Radarr tag to every moved movie, e.g. nsfw")
+        parser.add_argument("--ignore-skip-tags", action="store_true",
+                            help="move them even if tagged with radarr_move_skip_tags (sfw-checked)")
+        parser.add_argument("--show", type=int, default=50, metavar="N",
+                            help="how many to print per group (default 50; 0 = all)")
+        parser.add_argument("--dry-run", action="store_true",
+                            help="list what would move; move nothing")

@@ -261,6 +261,7 @@ modules/radarr/       everything that talks to Radarr (`mogul.py radarr ...`)
   add.py              `radarr add`: TMDB -> Radarr by dates/cast/director/studio/genre, junk filtered
   watch.py            `radarr watch` list + `radarr update` (monthly run over the list)
   backup.py           `radarr backup`: Radarr's own zip + readable export.json
+  move.py             `radarr move`: Radarr moves movies (by cast/director/title...) to another root
 modules/music, tv, anime, audiobooks, tiktok, podcasts, comics, manga, youtube/
                       placeholders: IDEAS.md only (not in mogul.py MEDIA_TYPES yet)
 tools/                standalone helpers (parsetest.py, fpdigest.py, fixnames.sh, damagemap.py, sameday.py, listen.py, findtags.py, update.sh, filllength.py, par2sort.py, par2check.py, credits_id.py)
@@ -673,6 +674,31 @@ requirements-gpu.txt = that + easyocr (GPU boxes like Saturn, RTX 3090; protosta
   profile/tag IDs need remapping). For now: Radarr's zip.
 - Tested 2026-11-25 against a fake Radarr (command, backup list,
   download, export, rotation). Not yet against a real one.
+
+## Radarr move (`mogul.py radarr move`)
+
+- Mavrick 2026-12-01: move "adults only" movies (his line: nudity meant
+  to titillate, not just a nude scene) to a separate library, e.g. by
+  actor (Laura Gemser) or title (Emmanuelle), and Radarr must keep track.
+- Radarr does the move: `PUT movie/editor {movieIds, rootFolderPath,
+  moveFiles: true}` in batches of 50; Radarr moves the folders in the
+  background. Movies with no file move too (only their path in Radarr
+  changes). Old empty folders: Radarr's "Delete empty movie folders".
+- Which: `--cast/--director/--crew` (TMDB `person/<id>/movie_credits`,
+  matched to Radarr by TMDB number; `--top N` billing, default any),
+  `--studio/--genre/--title` (Radarr's own fields, `*` wildcards,
+  accent/case-insensitive), `--tmdb 123,456`, `--from ROOT` (only movies
+  now in that root). Same option twice = OR, different = AND. `--to` must
+  be a Radarr root folder.
+- Left alone: ALREADY THERE (in --to), KEPT (a tag in
+  `radarr_move_skip_tags`, default `["sfw-checked"]`: tag a movie after
+  deciding it stays; `--ignore-skip-tags`). `--tag nsfw` adds tags to the
+  moved ones. `--tmdb` numbers Radarr doesn't have = NOT IN RADARR.
+- Screen: MOVED / WOULD MOVE / ERROR / KEPT / ALREADY THERE, `--show N`.
+  Report `mogul_reports/radarr-move_<stamp>[_dryrun].csv` (from -> to).
+- Tested 2026-12-01 against the fake Radarr (cast, top, title wildcards +
+  --from, studio, tmdb numbers, skip tag, already there, tags, bad root).
+  Not yet against a real Radarr.
 
 ## Credits identifier (`tools/credits_id.py`, Mavrick's older script)
 
