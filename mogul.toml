@@ -275,6 +275,9 @@ radarr_watchlist = "mogul_userdata/radarr/watchlist.toml"
 radarr_backup_folder = "mogul_userdata/radarr/backup"
 radarr_backup_zip = true
 radarr_backup_keep = 12              # newest N kept; 0 = keep all
+# radarr move: movies with any of these Radarr tags are never moved
+# (tag a movie "sfw-checked" in Radarr once you've decided it stays put)
+radarr_move_skip_tags = ["sfw-checked"]
 radarr_backup_before_update = true   # radarr update backs up first
 # radarr update only checks watch-list entries not checked in this many
 # days (new ones always). 25, not 30, so a monthly run never misses a
