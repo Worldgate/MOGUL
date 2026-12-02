@@ -692,7 +692,9 @@ requirements-gpu.txt = that + easyocr (GPU boxes like Saturn, RTX 3090; protosta
   matched to Radarr by TMDB number; `--top N` billing, default any),
   `--studio/--genre/--title` (Radarr's own fields, `*` wildcards,
   accent/case-insensitive), `--tmdb 123,456`, `--from ROOT` (only movies
-  now in that root). Same option twice = OR, different = AND. `--to` must
+  now in that root), `--has-file` (skip movies with no file; Mavrick
+  2026-12-01: leave the missing ones for later) / `--missing-only`.
+  Same option twice = OR, different = AND. `--to` must
   be a Radarr root folder.
 - Left alone: ALREADY THERE (in --to), KEPT (a tag in
   `radarr_move_skip_tags`, default `["sfw-checked"]`: tag a movie after
