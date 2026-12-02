@@ -14,6 +14,8 @@ Which movies: --cast / --director / --crew (looked up on TMDB, matched to
 Radarr by TMDB number), --studio / --genre / --title (Radarr's own info,
 * wildcards), --tmdb numbers, --from ROOT (only movies now in that root
 folder). Same option twice = either, different options = all.
+--has-file = only movies Radarr has a file for (skip the missing ones);
+--missing-only = only the ones with no file yet.
 
 Left alone: movies already in --to, and movies with a tag in
 [movie] radarr_move_skip_tags (default "sfw-checked": tag a movie in
@@ -102,7 +104,12 @@ def run(args, config):
     skip_tags = [] if args.ignore_skip_tags else \
         [t.lower() for t in mcfg.get("radarr_move_skip_tags", ["sfw-checked"])]
 
-    print(f"MOGUL radarr move -> {to}" + ("  (DRY RUN: nothing is moved)" if args.dry_run else ""))
+    if args.has_file and args.missing_only:
+        raise SystemExit("--has-file and --missing-only together would match nothing; pick one.")
+    print(f"MOGUL radarr move -> {to}"
+          + ("  (only movies with a file)" if args.has_file else "")
+          + ("  (only movies with NO file yet)" if args.missing_only else "")
+          + ("  (DRY RUN: nothing is moved)" if args.dry_run else ""))
     ids, who = people_ids(args, config, mcfg)
     if who:
         print("  " + "; ".join(who) + f": {len(ids)} movie(s) on TMDB")
@@ -127,6 +134,10 @@ def run(args, config):
             continue
         path = m.get("path") or ""
         if source and not under(path, source):
+            continue
+        if args.has_file and not m.get("hasFile"):
+            continue
+        if args.missing_only and m.get("hasFile"):
             continue
         labels = [tag_names.get(t, str(t)) for t in m.get("tags") or []]
         row = {"tmdb_id": tid, "radarr_id": m.get("id"), "title": m.get("title"),

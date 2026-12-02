@@ -166,6 +166,10 @@ def add_arguments(action, parser):
                             help="these TMDB movie numbers (several = 123,456)")
         parser.add_argument("--from", dest="source", metavar="FOLDER",
                             help="only movies now in this Radarr root folder")
+        parser.add_argument("--has-file", action="store_true",
+                            help="only movies Radarr has a file for (leave the missing ones where they are)")
+        parser.add_argument("--missing-only", action="store_true",
+                            help="only movies Radarr has NO file for yet")
         parser.add_argument("--top", type=int, metavar="N",
                             help="with --cast: only movies where they're billed #N or higher "
                                  "(default: any billing)")
