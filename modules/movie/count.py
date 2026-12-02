@@ -89,9 +89,13 @@ def watched_people(config):
     out = {}
     for kind in ("cast", "director", "crew", "studio"):
         ids = {e["tmdb_id"] for e in data.get(kind, []) if e.get("tmdb_id")}
-        names = [fold(e.get("name")) for e in data.get(kind, []) if e.get("name")]
+        # Names only for entries without a TMDB number (studios, or hand-added
+        # people not looked up yet): a name alone would also hide a
+        # different person who shares it.
+        names = [fold(e.get("name")) for e in data.get(kind, [])
+                 if e.get("name") and not e.get("tmdb_id")]
         out[kind] = (ids, names)
-    total = sum(len(v[1]) for v in out.values())
+    total = sum(len(data.get(k, [])) for k in out)
     print(f"  hiding the {total} on the Radarr watch list ({watch.path_of(config)})")
     return out
 
