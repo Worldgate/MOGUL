@@ -318,6 +318,15 @@ def wants_action(rec):
 
 # ---------------------------------------------------------------------- report
 
+def looks_like(r):
+    """What the credits pointed to: (movie, score, names found), or blanks."""
+    c = r.get("credits") or {}
+    m = c.get("match") or {}
+    if not m.get("id") or not c.get("names"):
+        return "", "", ""
+    return f"{m.get('title')} ({m.get('year')}) {{tmdb-{m['id']}}}", c.get("score"), ", ".join(c["names"])
+
+
 def write_report(config, record):
     folder = config.reports
     os.makedirs(folder, exist_ok=True)
@@ -334,6 +343,9 @@ def write_report(config, record):
                 f.write(f"\n\n=== {p.upper()} ({len(groups[p])})\n")
             for r in groups[p]:
                 f.write(f"\n{r['title']}  [{r['tmdb_id']}]\n    {r['why']}\n")
+                guess, score, names = looks_like(r)
+                if guess:
+                    f.write(f"    looks like: {guess}   score {score}\n    names found: {names}\n")
                 if r.get("note"):
                     f.write(f"    note: {r['note']}\n")
                 done = r.get("radarr") or {}
@@ -342,13 +354,13 @@ def write_report(config, record):
                 f.write(f"    {state}\n")
     with open(table, "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
-        w.writerow(["result", "ok_by_hand", "tmdb_id", "title", "why", "note", "minutes", "video",
+        w.writerow(["result", "ok_by_hand", "tmdb_id", "title", "why", "looks_like", "score", "names_found", "note", "minutes", "video",
                     "width", "height", "audio", "subtitles", "size", "radarr", "checked", "folder"])
         for r in rows:
             x = r.get("facts") or {}
             done = r.get("radarr") or {}
             w.writerow([r["result"], "yes" if r.get("ok") else "", r["tmdb_id"], r["title"], r["why"],
-                        r.get("note"), x.get("minutes"), x.get("video"), x.get("width"), x.get("height"),
+                        *looks_like(r), r.get("note"), x.get("minutes"), x.get("video"), x.get("width"), x.get("height"),
                         " ".join(f"{a['language']}:{a['codec']}" for a in x.get("audio") or []),
                         " ".join(x.get("subtitles") or []), r["size"],
                         done.get("moved_to") or done.get("tag") or r.get("left"), r["checked"], r["folder"]])

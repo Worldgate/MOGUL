@@ -516,6 +516,9 @@ requirements-gpu.txt = that + easyocr (GPU boxes like Saturn, RTX 3090; protosta
   keeps length, codecs, resolution, audio/subtitle languages. Credits
   results `movie verify` already has (confirmed/mismatch, same file name,
   not changed since) are reused.
+- Report `movie-check.txt/.csv` shows what the credits pointed to for every
+  problem (looks like, score, names found), also when it wasn't sure
+  (Mavrick's question 2026-12-23).
 - Broken test (`playable.py`): ffprobe, 10 spots of 3 s, and where the video
   really ends. Dead = fails twice and the drive still reads; drive trouble
   is never "broken" (5 errors in a row stops the run). iso/img/vob =
