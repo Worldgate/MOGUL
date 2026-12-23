@@ -257,6 +257,10 @@ modules/movie/
   credits.py          credits-OCR engine (adapted from tools/credits_id.py)
   verify.py           `movie verify`: check movies by their credits, sort by how sure
   (movie radarr = shortcut for `radarr add`, code in modules/radarr/)
+  flags.py            `movie flag`: his list of flagged movies (adult...) by TMDB number
+modules/plex/         `mogul.py plex update`: sends the flags to Plex as labels
+  client.py           Plex API client (token, paging, label edits)
+  update.py           matches by TMDB number, adds/removes labels, reads them back
 modules/radarr/       everything that talks to Radarr (`mogul.py radarr ...`)
   __init__.py         radarr actions (add / watch / update / backup)
   client.py           Radarr API client (key, commands, file download)
@@ -484,6 +488,29 @@ requirements-gpu.txt = that + easyocr (GPU boxes like Saturn, RTX 3090; protosta
 - Tested 2026-11-18 on a fake library: wildcards, accents, AND/OR, genre +
   title + runtime, no-studio, dry run, move to another filesystem
   (/dev/shm), re-run, --to inside library refused.
+
+## Movie flags + Plex (`mogul.py movie flag`, `mogul.py plex update`)
+
+- Mavrick 2026-12-23: a local list of TMDB numbers marked "adult", sent
+  to Plex whenever needed (e.g. after moving the library). His flow:
+  `movie pull --cast ...` -> clean the fine movies out of movies-incoming
+  by hand -> `movie flag adult` (flags what's left) -> move them into the
+  library -> `plex update`.
+- List: `[movie] flags` = `mogul_userdata/movie/flags.json` (gitignored,
+  back it up): `movies: {tmdb: {title, flags: {name: date}, removed:
+  {name: date}}}`. Any flag name works, lowercase. Folder: `--path`, else
+  `flag_source`, else `pull_target`. `--tmdb`, `--remove` (needs --tmdb or
+  --path), `--list`, `--dry-run`. A damaged list stops the command.
+- `plex update`: every `[plex] libraries` (default all movie libraries),
+  matched by Plex's `tmdb://` guid. Plex replaces the whole label list on
+  an edit, so the existing labels are read and sent back too. Labels are
+  only removed for flags taken off in MOGUL. Each change is read back.
+  Plex capitalizes labels ("Adult"): compared ignoring case. Report
+  `mogul_reports/plex-update_*.csv`. `[plex] url`, secrets.toml `[plex]
+  token` or `PLEX_TOKEN`.
+- Hiding by label in Plex needs Plex Pass + a separate (managed) user.
+- Tested 2026-12-23 against a fake Plex; request format taken from the
+  python-plexapi source. Not yet run against a real Plex.
 
 ## Movie count (`mogul.py movie count`)
 

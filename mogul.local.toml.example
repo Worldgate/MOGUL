@@ -25,3 +25,7 @@
 # movie radarr: Radarr's address and the root folder new movies go in
 # radarr_url = "http://localhost:7878"
 # radarr_root_folder = "/qnap/movies-tmdb"
+
+[plex]
+# url = "http://192.168.1.10:32400"
+# libraries = ["Movies"]

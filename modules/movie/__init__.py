@@ -5,6 +5,8 @@ ACTIONS = {
             "into the local TMDB copy",
     "pull": "Find movies by director, cast, studio, genre, title...; list them, or move them "
             "to another folder (--to, or pull_target in the settings)",
+    "flag": "Keep a list of flagged movies (adult...) by TMDB number; flags everything in the "
+            "incoming folder, or --tmdb NUMBER. Send it to Plex with: mogul.py plex update",
     "count": "Count how many of your movies each actor, director, studio... is in (changes nothing)",
     "compare": "Compare your library with a streaming service's movie list (Netflix, Prime...)",
     "verify": "Read each movie's credits (OCR) to check it's really that movie; sort into folders "
@@ -21,6 +23,9 @@ def run(action, args, config):
     if action == "pull":
         from . import pull
         return pull.run(args, config)
+    if action == "flag":
+        from . import flags
+        return flags.run(args, config)
     if action == "count":
         from . import count
         return count.run(args, config)
@@ -84,6 +89,18 @@ def add_arguments(action, parser):
                             help="only list the matches, move nothing")
         parser.add_argument("--dry-run", action="store_true",
                             help="show what would move, move nothing")
+    elif action == "flag":
+        parser.add_argument("name", nargs="?", metavar="FLAG", help="the flag, e.g. adult")
+        parser.add_argument("--path", metavar="FOLDER",
+                            help="flag every movie in this folder (default: [movie] flag_source, "
+                                 "else pull_target)")
+        parser.add_argument("--tmdb", action="append", metavar="ID",
+                            help="these TMDB numbers instead of a folder (several = 123,456)")
+        parser.add_argument("--remove", action="store_true",
+                            help="take the flag off (needs --tmdb or --path)")
+        parser.add_argument("--list", action="store_true", help="show the list")
+        parser.add_argument("--dry-run", action="store_true",
+                            help="show what would change, save nothing")
     elif action == "count":
         from .count import CHOICES
         parser.add_argument("--by", action="append", choices=CHOICES, metavar="LIST",

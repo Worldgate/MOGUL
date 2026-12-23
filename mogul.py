@@ -12,6 +12,8 @@ Examples:
   mogul.py movie tmdb 550            download one movie's TMDB info
   mogul.py movie radarr --from 2026-01 --dry-run
                                      January 2026's new movies -> Radarr (unmonitored)
+  mogul.py movie flag adult          flag the movies in movies-incoming as adult
+  mogul.py plex update               send the flags to Plex as labels
 """
 
 import argparse
@@ -29,6 +31,7 @@ MEDIA_TYPES = {
     "radio": "modules.radio",
     "movie": "modules.movie",
     "radarr": "modules.radarr",
+    "plex": "modules.plex",
 }
 
 

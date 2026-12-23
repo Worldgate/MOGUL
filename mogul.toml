@@ -167,6 +167,12 @@ providers_store = "mogul_cache/tmdb/providers"
 # false = just the movie's own folder; true = keep 1990-1999/ and so on.
 pull_keep_folders = false
 
+# --- Your own movie flags (mogul.py movie flag adult) ---
+# The list, by TMDB number. Private (not on GitHub): back it up.
+flags = "mogul_userdata/movie/flags.json"
+# Folder `movie flag adult` reads; left out = pull_target.
+#   flag_source = "/media/Movies/movies-incoming"
+
 # --- Credits check (mogul.py movie verify) ---
 # Reads each movie's credits (OCR) and checks the names against TMDB, then
 # moves it into <verify_target>/<result>/. Set the real folders in
@@ -301,3 +307,11 @@ radarr_backup_wait_minutes = 30      # how long to wait for Radarr to finish its
 # kept so a re-run is quick (re-downloadable).
 radarr_details_store = "mogul_cache/tmdb/radarr_details"
 radarr_details_max_age_days = 7
+
+# ===================================================================
+[plex]
+# mogul.py plex update: sends your movie flags to Plex as labels.
+# Set the address in mogul.local.toml; the token goes in secrets.toml [plex].
+url = "http://localhost:32400"
+# Only these Plex movie libraries, by name; [] = all movie libraries.
+libraries = []
