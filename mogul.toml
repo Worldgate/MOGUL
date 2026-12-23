@@ -184,6 +184,10 @@ check_max_moves = 100        # most movies moved per run, in case something goes
 # --- Your own movie flags (mogul.py movie flag adult) ---
 # The list, by TMDB number. Private (not on GitHub): back it up.
 flags = "mogul_userdata/movie/flags.json"
+# Flags that include others: an explicit movie is always adult too.
+#   adult     may have simulated sex, but nothing below the belt is shown
+#   explicit  it's shown, or the sex is real
+flag_includes = { explicit = ["adult"] }
 # Folder `movie flag adult` reads; left out = pull_target.
 #   flag_source = "/media/Movies/movies-incoming"
 

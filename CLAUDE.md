@@ -542,6 +542,10 @@ requirements-gpu.txt = that + easyocr (GPU boxes like Saturn, RTX 3090; protosta
   {name: date}}}`. Any flag name works, lowercase. Folder: `--path`, else
   `flag_source`, else `pull_target`. `--tmdb`, `--remove` (needs --tmdb or
   --path), `--list`, `--dry-run`. A damaged list stops the command.
+- **adult** = may have simulated sex but no penis or bare vagina shown;
+  **explicit** = shows those, or unsimulated. Explicit is always adult too
+  (Mavrick, 2026-12-23): `[movie] flag_includes = { explicit = ["adult"] }`
+  adds adult with explicit, and removing adult removes explicit.
 - `plex update`: every `[plex] libraries` (default all movie libraries),
   matched by Plex's `tmdb://` guid. Plex replaces the whole label list on
   an edit, so the existing labels are read and sent back too. Labels are

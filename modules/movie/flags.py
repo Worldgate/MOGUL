@@ -9,6 +9,10 @@ any word you like), by TMDB number.
   mogul.py movie flag adult --remove --tmdb 50433   take the flag off
   mogul.py movie flag --list                    show the list
 
+Flags can include others ([movie] flag_includes): with explicit = ["adult"],
+flagging a movie explicit makes it adult too, and taking adult off takes
+explicit off with it.
+
 The list goes by TMDB number, so it doesn't care where a movie is, what
 the file is called, or whether you replaced it. `mogul.py plex update`
 sends it to Plex as labels.
@@ -57,6 +61,19 @@ def clean_name(text):
     if not NAME_RE.fullmatch(name):
         sys.exit(f"'{text}' can't be a flag: use letters, numbers, spaces, - and _ (e.g. adult).")
     return name
+
+
+def related(name, includes, removing):
+    """The flag plus the ones that go with it: adding explicit adds adult;
+    removing adult removes explicit."""
+    names, todo = [], [name]
+    while todo:
+        n = todo.pop(0)
+        if n in names:
+            continue
+        names.append(n)
+        todo += [k for k, v in includes.items() if n in v] if removing else includes.get(n, [])
+    return names
 
 
 def show_list(data, only=None):
@@ -130,7 +147,10 @@ def run(args, config):
         wanted, unknown, unnamed = movies_in(folder, config)
         where = folder
 
-    print(f"MOGUL movie flag: {'remove' if args.remove else 'add'} '{name}'"
+    includes = {clean_name(k): [clean_name(x) for x in v]
+                for k, v in mcfg.get("flag_includes", {}).items()}
+    names = related(name, includes, args.remove)
+    print(f"MOGUL movie flag: {'remove' if args.remove else 'add'} {' + '.join(names)}"
           + ("  (DRY RUN, nothing saved)" if args.dry_run else ""))
     print(f"  from: {where}\n")
 
@@ -138,23 +158,24 @@ def run(args, config):
     now = store.now()
     for tid, title in sorted(wanted.items(), key=lambda x: x[1].lower()):
         m = data["movies"].get(tid, {"title": title, "flags": {}, "removed": {}})
-        on = name in m.setdefault("flags", {})
-        removed = m.setdefault("removed", {})
-        if on != args.remove:
+        flags, removed = m.setdefault("flags", {}), m.setdefault("removed", {})
+        change = [n for n in names if (n in flags) == bool(args.remove)]
+        if not change:
             print(f"{'NOT FLAGGED' if args.remove else 'ALREADY    '}  {tid:>8}  {title}")
             same += 1
             continue
-        if args.remove:
-            del m["flags"][name]
-            removed[name] = now      # so plex update knows to take the label off
-        else:
-            m["flags"][name] = now
-            removed.pop(name, None)
+        for n in change:
+            if args.remove:
+                del flags[n]
+                removed[n] = now      # so plex update knows to take the label off
+            else:
+                flags[n] = now
+                removed.pop(n, None)
         if title and title != "?":
             m["title"] = title
         data["movies"][tid] = m
         word = ("WOULD " if args.dry_run else "") + ("REMOVE" if args.remove else "FLAG")
-        print(f"{word:<11}  {tid:>8}  {title}")
+        print(f"{word:<11}  {tid:>8}  {title}  ({', '.join(change)})")
         changed += 1
 
     if changed and not args.dry_run:
