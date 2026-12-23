@@ -43,6 +43,7 @@ import time
 import unicodedata
 
 from mogul_core import store, tmdb
+from mogul_core.progress import Bar
 
 from . import library
 
@@ -174,23 +175,25 @@ def find_units(folders, extensions):
     number anywhere in their path."""
     exts = tuple("." + e.lower().lstrip(".") for e in extensions)
     units, unnamed = [], 0
-    for root in folders:
-        for dirpath, dirnames, filenames in os.walk(root):
-            dirnames.sort()
-            keep = []
-            for d in dirnames:
-                t, i = ids_in(d)
-                if t or i:
-                    units.append((t, i, root, os.path.join(dirpath, d)))
-                else:
-                    keep.append(d)
-            dirnames[:] = keep
-            for name in sorted(filenames):
-                t, i = ids_in(name)
-                if t or i:
-                    units.append((t, i, root, os.path.join(dirpath, name)))
-                elif name.lower().endswith(exts):
-                    unnamed += 1
+    with Bar("reading names", unit="folders") as bar:
+        for root in folders:
+            for dirpath, dirnames, filenames in os.walk(root):
+                bar.step()
+                dirnames.sort()
+                keep = []
+                for d in dirnames:
+                    t, i = ids_in(d)
+                    if t or i:
+                        units.append((t, i, root, os.path.join(dirpath, d)))
+                    else:
+                        keep.append(d)
+                dirnames[:] = keep
+                for name in sorted(filenames):
+                    t, i = ids_in(name)
+                    if t or i:
+                        units.append((t, i, root, os.path.join(dirpath, name)))
+                    elif name.lower().endswith(exts):
+                        unnamed += 1
     return units, unnamed
 
 
@@ -328,51 +331,53 @@ def run(args, config):
               "matched": [], "moved": [], "skipped": [], "errors": [], "no_tmdb_data": []}
     planned = set()
 
-    for tid, imdb_id, root, path in units:
-        if tid is None:
-            tid = imdb.get(imdb_id)
-        rel = os.path.relpath(path, root)
-        data = saved(tid) if tid else None
-        if data is not None:
-            reasons = check(data, args)
-        elif lookup is None:
-            report["no_tmdb_data"].append(rel)
-            continue
-        elif tid in lookup:
-            reasons = [lookup[tid]]
-            if has_others:
-                try:
-                    more = check({"tmdb": client.get(f"movie/{tid}")}, others)
-                except tmdb.TMDBError:
-                    report["no_tmdb_data"].append(rel)
-                    continue
-                reasons = None if more is None else reasons + more
-        else:
-            continue
-        if reasons is None:
-            continue
-        why = "; ".join(reasons)
-        report["matched"].append({"tmdb_id": tid, "path": rel, "why": why})
-        if not to:
-            print(f"MATCH  {rel}   [{why}]")
-            continue
-        dst = os.path.join(to, rel if keep else os.path.basename(path))
-        if dst in planned or os.path.exists(dst) or os.path.exists(dst + ".part"):
-            print(f"SKIP   {rel}   (already something at the destination)")
-            report["skipped"].append({"from": path, "to": dst, "reason": "destination taken"})
-            continue
-        planned.add(dst)
-        if args.dry_run:
-            print(f"WOULD MOVE {rel}   [{why}]")
-            continue
-        try:
-            how = move(path, dst)
-        except OSError as e:
-            print(f"ERROR  {rel}   {e}")
-            report["errors"].append({"from": path, "to": dst, "error": str(e)})
-            continue
-        print(f"MOVED  {rel}   [{why}]" + ("  (copied to the other drive)" if how == "copied" else ""))
-        report["moved"].append({"from": path, "to": dst, "tmdb_id": tid, "why": why})
+    with Bar("checking movies", len(units)) as bar:
+        for tid, imdb_id, root, path in units:
+            bar.step()
+            if tid is None:
+                tid = imdb.get(imdb_id)
+            rel = os.path.relpath(path, root)
+            data = saved(tid) if tid else None
+            if data is not None:
+                reasons = check(data, args)
+            elif lookup is None:
+                report["no_tmdb_data"].append(rel)
+                continue
+            elif tid in lookup:
+                reasons = [lookup[tid]]
+                if has_others:
+                    try:
+                        more = check({"tmdb": client.get(f"movie/{tid}")}, others)
+                    except tmdb.TMDBError:
+                        report["no_tmdb_data"].append(rel)
+                        continue
+                    reasons = None if more is None else reasons + more
+            else:
+                continue
+            if reasons is None:
+                continue
+            why = "; ".join(reasons)
+            report["matched"].append({"tmdb_id": tid, "path": rel, "why": why})
+            if not to:
+                bar.print(f"MATCH  {rel}   [{why}]")
+                continue
+            dst = os.path.join(to, rel if keep else os.path.basename(path))
+            if dst in planned or os.path.exists(dst) or os.path.exists(dst + ".part"):
+                bar.print(f"SKIP   {rel}   (already something at the destination)")
+                report["skipped"].append({"from": path, "to": dst, "reason": "destination taken"})
+                continue
+            planned.add(dst)
+            if args.dry_run:
+                bar.print(f"WOULD MOVE {rel}   [{why}]")
+                continue
+            try:
+                how = move(path, dst)
+            except OSError as e:
+                bar.print(f"ERROR  {rel}   {e}")
+                report["errors"].append({"from": path, "to": dst, "error": str(e)})
+                continue
+            bar.print(f"MOVED  {rel}   [{why}]" + ("  (copied to the other drive)" if how == "copied" else ""))
+            report["moved"].append({"from": path, "to": dst, "tmdb_id": tid, "why": why})
 
     report["finished"] = store.now()
     stamp = time.strftime("%Y-%m-%d_%H%M%S")

@@ -34,7 +34,7 @@ import threading
 import time
 
 from mogul_core import store, tmdb
-from mogul_core.progress import fmt_duration
+from mogul_core.progress import Bar, fmt_duration
 
 from .library import IMDB_RE, imdb_map_path
 
@@ -57,29 +57,31 @@ def ids_from_folders(folders, video_ext):
         if not os.path.isdir(root):
             sys.exit(f"Folder not found: {root}")
         print(f"  reading names in {root} ...")
-        for dirpath, dirnames, filenames in os.walk(root):
-            dirnames.sort()
-            rel_dir = os.path.relpath(dirpath, root)
-            dir_ids = [] if rel_dir == "." else ID_RE.findall(rel_dir) + IMDB_RE.findall(rel_dir)
-            for d in dirnames:
-                tmdb_ids = ID_RE.findall(d)
-                for m in tmdb_ids:
-                    found.setdefault(int(m), os.path.join(dirpath, d))
-                if not tmdb_ids and not dir_ids:
-                    for m in IMDB_RE.findall(d):
-                        imdb.setdefault(m.lower(), os.path.join(dirpath, d))
-            for name in sorted(filenames):
-                file_ids = ID_RE.findall(name)
-                for m in file_ids:
-                    found.setdefault(int(m), os.path.join(dirpath, name))
-                if not file_ids and not dir_ids:
-                    file_imdb = IMDB_RE.findall(name)
-                    for m in file_imdb:
-                        imdb.setdefault(m.lower(), os.path.join(dirpath, name))
-                    if file_imdb:
-                        continue
-                if not file_ids and not dir_ids and os.path.splitext(name)[1].lower() in exts:
-                    missing.append(os.path.join(dirpath, name))
+        with Bar("reading names", unit="folders") as bar:
+            for dirpath, dirnames, filenames in os.walk(root):
+                bar.step()
+                dirnames.sort()
+                rel_dir = os.path.relpath(dirpath, root)
+                dir_ids = [] if rel_dir == "." else ID_RE.findall(rel_dir) + IMDB_RE.findall(rel_dir)
+                for d in dirnames:
+                    tmdb_ids = ID_RE.findall(d)
+                    for m in tmdb_ids:
+                        found.setdefault(int(m), os.path.join(dirpath, d))
+                    if not tmdb_ids and not dir_ids:
+                        for m in IMDB_RE.findall(d):
+                            imdb.setdefault(m.lower(), os.path.join(dirpath, d))
+                for name in sorted(filenames):
+                    file_ids = ID_RE.findall(name)
+                    for m in file_ids:
+                        found.setdefault(int(m), os.path.join(dirpath, name))
+                    if not file_ids and not dir_ids:
+                        file_imdb = IMDB_RE.findall(name)
+                        for m in file_imdb:
+                            imdb.setdefault(m.lower(), os.path.join(dirpath, name))
+                        if file_imdb:
+                            continue
+                    if not file_ids and not dir_ids and os.path.splitext(name)[1].lower() in exts:
+                        missing.append(os.path.join(dirpath, name))
     return found, missing, imdb
 
 

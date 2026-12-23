@@ -25,6 +25,7 @@ import time
 from collections import defaultdict
 
 from mogul_core import store
+from mogul_core.progress import Bar
 
 from . import library
 from .pull import fold
@@ -128,11 +129,13 @@ def run(args, config):
     print(f"  movies:    {len(ids)}" + (f"  ({len(units)} folders/files)" if len(units) != len(ids) else ""))
 
     movies, missing = {}, 0
-    for tid in ids:
-        try:
-            movies[tid] = store.load(os.path.join(store_dir, f"{tid}.json")).get("tmdb", {})
-        except (OSError, ValueError):
-            missing += 1
+    with Bar("reading movie info", len(ids)) as bar:
+        for tid in ids:
+            bar.step()
+            try:
+                movies[tid] = store.load(os.path.join(store_dir, f"{tid}.json")).get("tmdb", {})
+            except (OSError, ValueError):
+                missing += 1
     if missing:
         print(f"  {missing} movie(s) have no saved TMDB info and aren't counted "
               "(run: mogul.py movie tmdb)")

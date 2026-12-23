@@ -228,7 +228,9 @@ mogul_core/           shared code
   mediainfo.py        technical details via mediainfo
   fingerprint.py      chromaprint digest + similarity
   store.py            safe JSON read/write (temp file + rename)
-  progress.py         "[ 53/194  ~12m05s left]" labels, ETA by bytes not file count
+  progress.py         "[ 53/194  ~12m05s left]" labels, ETA by bytes not file count;
+                      Bar = live progress bar (screen only, silent in logs/pipes),
+                      used by movie pull / tmdb / count (2026-12-23)
   damage.py           finds damage in a file (mp3val spots -> show times, ffmpeg errors, empty gaps)
   par2.py             par2 verify/repair, cleanup, safe moves (used by validate + tools/par2check.py)
   archives.py         groups + extracts rar/7z/zip sets (partN.rar, .rar+.r00, .7z.001, .zip)

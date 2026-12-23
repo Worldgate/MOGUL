@@ -7,6 +7,8 @@ bytes still to go.
 """
 
 import os
+import shutil
+import sys
 import time
 
 
@@ -56,3 +58,67 @@ class Progress:
 
     def elapsed(self):
         return fmt_duration(time.time() - self.start)
+
+
+class Bar:
+    """One line at the bottom of the screen that updates in place.
+
+    With a total:     checking  [##########..........]  50%  12,500/25,000  ~40s left
+    Without a total:  reading names  12,500 folders
+
+    Use bar.print() instead of print() while it's running, so lines scroll
+    above it. Shows nothing when the output isn't a screen (cron, a file, a
+    pipe), so logs stay clean.
+
+        with Bar("checking", len(movies)) as bar:
+            for m in movies:
+                bar.step()
+    """
+
+    def __init__(self, label, total=None, unit=""):
+        self.label, self.total, self.unit = label, total, unit
+        self.done = 0
+        self.start = time.monotonic()
+        self.drawn = 0.0
+        self.on = sys.stdout.isatty()
+
+    def __enter__(self):
+        self._draw()
+        return self
+
+    def __exit__(self, *exc):
+        self._clear()
+        return False
+
+    def step(self, n=1):
+        self.done += n
+        if self.on and time.monotonic() - self.drawn >= 0.1:
+            self._draw()
+
+    def print(self, *args, **kwargs):
+        self._clear()
+        print(*args, **kwargs)
+        self._draw()
+
+    def text(self):
+        if not self.total:
+            return f"  {self.label}  {self.done:,} {self.unit}".rstrip()
+        part = min(self.done / self.total, 1)
+        elapsed = time.monotonic() - self.start
+        left = (f"~{fmt_duration(elapsed * (1 - part) / part)} left"
+                if part and elapsed >= 1 else "")
+        fill = int(part * 30)
+        return (f"  {self.label}  [{'#' * fill}{'.' * (30 - fill)}] {int(part * 100):>3}%  "
+                f"{self.done:,}/{self.total:,}  {left}").rstrip()
+
+    def _draw(self):
+        if self.on:
+            width = shutil.get_terminal_size().columns - 1
+            sys.stdout.write("\r\033[K" + self.text()[:width])
+            sys.stdout.flush()
+            self.drawn = time.monotonic()
+
+    def _clear(self):
+        if self.on:
+            sys.stdout.write("\r\033[K")
+            sys.stdout.flush()

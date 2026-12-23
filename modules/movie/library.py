@@ -10,6 +10,8 @@ import os
 import re
 import sys
 
+from mogul_core.progress import Bar
+
 ID_RE = re.compile(r"[\[{(]tmdb(?:id)?[-=_ ](\d+)[\]})]", re.IGNORECASE)
 
 
@@ -45,19 +47,21 @@ def find_units(folders):
     loose file) with a TMDB ID in its name. Doesn't look inside a movie
     folder once it's found."""
     units = []
-    for root in folders:
-        for dirpath, dirnames, filenames in os.walk(root):
-            dirnames.sort()
-            keep = []
-            for d in dirnames:
-                m = ID_RE.search(d)
-                if m:
-                    units.append((int(m.group(1)), root, os.path.join(dirpath, d)))
-                else:
-                    keep.append(d)
-            dirnames[:] = keep
-            for name in sorted(filenames):
-                m = ID_RE.search(name)
-                if m:
-                    units.append((int(m.group(1)), root, os.path.join(dirpath, name)))
+    with Bar("reading names", unit="folders") as bar:
+        for root in folders:
+            for dirpath, dirnames, filenames in os.walk(root):
+                bar.step()
+                dirnames.sort()
+                keep = []
+                for d in dirnames:
+                    m = ID_RE.search(d)
+                    if m:
+                        units.append((int(m.group(1)), root, os.path.join(dirpath, d)))
+                    else:
+                        keep.append(d)
+                dirnames[:] = keep
+                for name in sorted(filenames):
+                    m = ID_RE.search(name)
+                    if m:
+                        units.append((int(m.group(1)), root, os.path.join(dirpath, name)))
     return units
