@@ -74,11 +74,20 @@ class Plex:
         found = self.call("GET", "/library/sections").get("Directory", [])
         return [(d["key"], d["title"]) for d in found if d.get("type") == "movie"]
 
-    def movies(self, library, step=None):
-        """Every movie in a library, a page at a time."""
+    def label_keys(self, library):
+        """{label in lowercase: Plex's number for it} for a movie library."""
+        found = self.call("GET", f"/library/sections/{library}/label", {"type": 1})
+        return {d["title"].lower(): d["key"] for d in found.get("Directory", [])}
+
+    def movies(self, library, label=None):
+        """Every movie in a library (or only those with a label, by its
+        number), a page at a time."""
+        params = {"type": 1, "includeGuids": 1}
+        if label is not None:
+            params["label"] = label
         start = 0
         while True:
-            page = self.call("GET", f"/library/sections/{library}/all", {"type": 1, "includeGuids": 1},
+            page = self.call("GET", f"/library/sections/{library}/all", params,
                              {"X-Plex-Container-Start": str(start), "X-Plex-Container-Size": str(PAGE)})
             items = page.get("Metadata", [])
             total = int(page.get("totalSize", len(items)))

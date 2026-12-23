@@ -553,6 +553,11 @@ requirements-gpu.txt = that + easyocr (GPU boxes like Saturn, RTX 3090; protosta
   Plex capitalizes labels ("Adult"): compared ignoring case. Report
   `mogul_reports/plex-update_*.csv`. `[plex] url`, secrets.toml `[plex]
   token` or `PLEX_TOKEN`.
+- It also picks up labels put on by hand in Plex (Mavrick 2026-12-23:
+  someone says "that's basically porn", he labels it on the spot, the next
+  run learns it): `[plex] pick_up = ["adult", "explicit"]`, explicit adds
+  adult. Additions only: a label taken off in Plex comes back (can't be
+  told from a rebuilt library); take it off with `movie flag --remove`.
 - Hiding by label in Plex needs Plex Pass + a separate (managed) user.
 - Tested 2026-12-23 against a fake Plex; request format taken from the
   python-plexapi source. Not yet run against a real Plex.

@@ -331,5 +331,7 @@ radarr_details_max_age_days = 7
 # mogul.py plex update: sends your movie flags to Plex as labels.
 # Set the address in mogul.local.toml; the token goes in secrets.toml [plex].
 url = "http://localhost:32400"
+# Labels you put on by hand in Plex that get added to MOGUL's list; [] = none.
+pick_up = ["adult", "explicit"]
 # Only these Plex movie libraries, by name; [] = all movie libraries.
 libraries = []

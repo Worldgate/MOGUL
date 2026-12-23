@@ -63,7 +63,13 @@ def clean_name(text):
     return name
 
 
-def related(name, includes, removing):
+def includes(config):
+    """[movie] flag_includes, tidied: {"explicit": ["adult"]}."""
+    return {clean_name(k): [clean_name(x) for x in v]
+            for k, v in config.section("movie").get("flag_includes", {}).items()}
+
+
+def related(name, rules, removing):
     """The flag plus the ones that go with it: adding explicit adds adult;
     removing adult removes explicit."""
     names, todo = [], [name]
@@ -72,7 +78,7 @@ def related(name, includes, removing):
         if n in names:
             continue
         names.append(n)
-        todo += [k for k, v in includes.items() if n in v] if removing else includes.get(n, [])
+        todo += [k for k, v in rules.items() if n in v] if removing else rules.get(n, [])
     return names
 
 
@@ -147,9 +153,7 @@ def run(args, config):
         wanted, unknown, unnamed = movies_in(folder, config)
         where = folder
 
-    includes = {clean_name(k): [clean_name(x) for x in v]
-                for k, v in mcfg.get("flag_includes", {}).items()}
-    names = related(name, includes, args.remove)
+    names = related(name, includes(config), args.remove)
     print(f"MOGUL movie flag: {'remove' if args.remove else 'add'} {' + '.join(names)}"
           + ("  (DRY RUN, nothing saved)" if args.dry_run else ""))
     print(f"  from: {where}\n")

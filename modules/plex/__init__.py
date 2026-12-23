@@ -9,7 +9,7 @@ Token: secrets.toml [plex] token.
 
 ACTIONS = {
     "update": "Send your movie flags (adult...) to Plex as labels, matched by TMDB number. "
-              "Safe to run any time; run it again after moving or rebuilding a library",
+              "Also picks up adult/explicit labels you put on in Plex. Safe to run any time; run it again after moving or rebuilding a library",
 }
 
 
