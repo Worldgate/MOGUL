@@ -80,6 +80,8 @@ class Bar:
         self.done = 0
         self.start = time.monotonic()
         self.drawn = 0.0
+        self.left = None   # time left worked out by the caller (text), instead of ours
+        self.now = ""      # what it's working on, shown at the end
         self.on = sys.stdout.isatty()
 
     def __enter__(self):
@@ -95,6 +97,11 @@ class Bar:
         if self.on and time.monotonic() - self.drawn >= 0.1:
             self._draw()
 
+    def show(self, now, left=None):
+        """Say what's being worked on right now, before a slow step."""
+        self.now, self.left = now, left
+        self._draw()
+
     def print(self, *args, **kwargs):
         self._clear()
         print(*args, **kwargs)
@@ -107,9 +114,11 @@ class Bar:
         elapsed = time.monotonic() - self.start
         left = (f"~{fmt_duration(elapsed * (1 - part) / part)} left"
                 if part and elapsed >= 1 else "")
+        if self.left is not None:
+            left = self.left
         fill = int(part * 30)
         return (f"  {self.label}  [{'#' * fill}{'.' * (30 - fill)}] {int(part * 100):>3}%  "
-                f"{self.done:,}/{self.total:,}  {left}").rstrip()
+                f"{self.done:,}/{self.total:,}  {left}  {self.now}").rstrip()
 
     def _draw(self):
         if self.on:

@@ -42,7 +42,7 @@ import time
 from collections import Counter
 
 from mogul_core import store, tmdb
-from mogul_core.progress import Bar
+from mogul_core.progress import Bar, fmt_duration
 
 from . import library, playable
 from .pull import find_units, fold
@@ -430,10 +430,26 @@ def run(args, config):
     print(f"  movies:  {len(units)}   already in the record: {len(record.movies)}\n")
 
     checker, counts, checked, errors = None, Counter(), 0, 0
+    # for the time left: only movies that really need checking count, at the
+    # pace of the ones checked so far (this run, else earlier runs)
+    known = {r["tmdb_id"] for r in record.movies.values()}
+    to_check = sum(1 for t, _ in units if t not in known)
+    if args.limit:
+        to_check = min(to_check, args.limit)
+    past = [r["seconds"] for r in list(record.movies.values())[-200:] if r.get("seconds")]
+    spent = 0.0
+
+    def time_left():
+        pace = spent / checked if checked else sum(past) / len(past) if past else None
+        if pace is None:
+            return "estimating..."
+        return f"~{fmt_duration(max(to_check - checked, 1) * pace)} left"
+
     try:
         with Bar("checking", len(units)) as bar:
-            for tid, path in units:
-                bar.step()
+            for n, (tid, path) in enumerate(units):
+                bar.done = n          # finished so far, not counting this one
+                bar.step(0)
                 title = " ".join(library.ID_RE.sub("", os.path.basename(path)).split())
                 try:
                     main, parts = movie_files(path, extensions)
@@ -453,6 +469,7 @@ def run(args, config):
                             counts["not checked yet"] += 1
                             continue
                         checker = checker or Checker(args, config, mcfg)
+                        bar.show(title, time_left())
                         started = time.time()
                         found = checker.check(tid, main, parts)
                         rec = {"tmdb_id": tid, "title": title, "size": st.st_size,
@@ -465,6 +482,8 @@ def run(args, config):
                                 del record.movies[k]
                         record.movies[f"{tid}:{st.st_size}"] = rec
                         checked += 1
+                        spent += time.time() - started
+                        bar.show("", time_left() if checked < to_check else "")
                         counts[rec["result"]] += 1
                         if rec["result"] != "good":
                             bar.print(f"{rec['result'].upper():<12} {title}\n{'':<13}{rec['why']}")
