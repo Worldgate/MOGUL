@@ -542,8 +542,11 @@ requirements-gpu.txt = that + easyocr (GPU boxes like Saturn, RTX 3090; protosta
   {name: date}}}`. Any flag name works, lowercase. Folder: `--path`, else
   `flag_source`, else `pull_target`. `--tmdb`, `--remove` (needs --tmdb or
   --path), `--list`, `--dry-run`. A damaged list stops the command.
-- **adult** = may have simulated sex but no penis or bare vagina shown;
-  **explicit** = shows those, or unsimulated. Explicit is always adult too
+- **adult** = "yes this is adult, but you're not gonna see anything most
+  people can't handle" (Mavrick, 2026-12-23): nudity, simulated sex, a
+  brief flash in a regular movie (Color of Night's pool scene). **explicit**
+  = graphic, lingering or unsimulated, "basically porn" (Caligula). His
+  judgment, not a body-part checklist. Explicit is always adult too
   (Mavrick, 2026-12-23): `[movie] flag_includes = { explicit = ["adult"] }`
   adds adult with explicit, and removing adult removes explicit.
 - `plex update`: every `[plex] libraries` (default all movie libraries),
@@ -560,7 +563,8 @@ requirements-gpu.txt = that + easyocr (GPU boxes like Saturn, RTX 3090; protosta
   told from a rebuilt library); take it off with `movie flag --remove`.
 - Hiding by label in Plex needs Plex Pass + a separate (managed) user.
 - Tested 2026-12-23 against a fake Plex; request format taken from the
-  python-plexapi source. Not yet run against a real Plex.
+  python-plexapi source. Worked on his real
+  Plex 2026-12-23 (label sent, guest account excluding Adult hides it).
 
 ## Movie count (`mogul.py movie count`)
 
