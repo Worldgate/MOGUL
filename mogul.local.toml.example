@@ -25,6 +25,10 @@
 # movie radarr: Radarr's address and the root folder new movies go in
 # radarr_url = "http://localhost:7878"
 # radarr_root_folder = "/qnap/movies-tmdb"
+# movie check: Radarr root folders for problem movies (paths as Radarr sees them)
+# check_radarr_broken = "/qnap/mogul-broken"
+# check_radarr_wrong = "/qnap/mogul-wrong"
+# check_radarr_review = "/qnap/mogul-review"
 
 [plex]
 # url = "http://192.168.1.10:32400"

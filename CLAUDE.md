@@ -257,6 +257,8 @@ modules/movie/
   credits.py          credits-OCR engine (adapted from tools/credits_id.py)
   verify.py           `movie verify`: check movies by their credits, sort by how sure
   (movie radarr = shortcut for `radarr add`, code in modules/radarr/)
+  check.py            `movie check`: whole-library pass, Radarr moves the problems
+  playable.py         is a movie file broken? (header + spots, no full decode)
   flags.py            `movie flag`: his list of flagged movies (adult...) by TMDB number
 modules/plex/         `mogul.py plex update`: sends the flags to Plex as labels
   client.py           Plex API client (token, paging, label edits)
@@ -488,6 +490,42 @@ requirements-gpu.txt = that + easyocr (GPU boxes like Saturn, RTX 3090; protosta
 - Tested 2026-11-18 on a fake library: wildcards, accents, AND/OR, genre +
   title + runtime, no-studio, dry run, move to another filesystem
   (/dev/shm), re-run, --to inside library refused.
+
+## Movie check (`mogul.py movie check`)
+
+- Mavrick 2026-12-23: one command over the movie library, each file once
+  (new/changed only); what doesn't check out, Radarr moves to a folder;
+  he looks, then sends it back and it's remembered. This is the 2026-11-20
+  "library index + background verify" idea, built.
+- Results: **good** (credits match) stays; **needs-check** (unsure, but it
+  plays and the length fits) stays, tagged in Radarr (his OK: moving all
+  "unknown" would pull out thousands of good older movies); **broken**,
+  **wrong-movie**, **review** (unsure + length off; confirmed but short;
+  credits match another TMDB number than the folder's) are tagged and moved
+  to the Radarr root folders `check_radarr_broken/_wrong/_review` (his:
+  `/qnap/mogul-broken`, `-wrong`, `-review`; the mogul- prefix so he never
+  reuses them by accident). Paths are Radarr's (Docker), MOGUL never needs
+  the local ones.
+- Plain run only looks. `--move` acts, also on earlier results. `--dry-run`
+  = what --move would do, no new checks. `--ok NUMBER|TITLE [--note]` =
+  remembered for that file, tag off, Radarr puts it back at its exact old
+  path (`PUT movie/<id>?moveFiles=true`). `--limit`, `--recheck` (problems
+  only), `--report`, `--path`.
+- Record `[movie] check_record` = `mogul_userdata/movie/check.json`, keyed
+  `<tmdb>:<size>` + mtime (mtime ignored once after a Radarr move). Also
+  keeps length, codecs, resolution, audio/subtitle languages. Credits
+  results `movie verify` already has (confirmed/mismatch, same file name,
+  not changed since) are reused.
+- Broken test (`playable.py`): ffprobe, 10 spots of 3 s, and where the video
+  really ends. Dead = fails twice and the drive still reads; drive trouble
+  is never "broken" (5 errors in a row stops the run). iso/img/vob =
+  needs-check. A cut AVI rewrites its own length, so only the TMDB length
+  catches it.
+- Safety: moves only if Radarr's file has the same name and size as the one
+  checked (two copies of a movie); `check_max_moves` 100 per run; not in
+  Radarr = stays, listed. Radarr errors are retried next run.
+- Tested 2026-12-23 with real broken video files, a fake Radarr and stubbed
+  credits results. Not yet against a real Radarr.
 
 ## Movie flags + Plex (`mogul.py movie flag`, `mogul.py plex update`)
 

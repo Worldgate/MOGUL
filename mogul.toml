@@ -167,6 +167,20 @@ providers_store = "mogul_cache/tmdb/providers"
 # false = just the movie's own folder; true = keep 1990-1999/ and so on.
 pull_keep_folders = false
 
+# --- Library check (mogul.py movie check) ---
+# Checks every movie in `library` once: is the file broken, and do the
+# credits match the name (uses the verify_ settings above/below). With
+# --move, Radarr moves the problems into these Radarr root folders. Set them
+# in mogul.local.toml, the way RADARR sees them:
+#   check_radarr_broken = "/qnap/mogul-broken"    # won't play, dead spots, cut off
+#   check_radarr_wrong  = "/qnap/mogul-wrong"     # credits say it's another movie
+#   check_radarr_review = "/qnap/mogul-review"    # not sure, and the length is off
+# Results. Private (not on GitHub): back it up.
+check_record = "mogul_userdata/movie/check.json"
+check_spots = 10             # how many spots to test in each movie
+check_length_minutes = 10    # length "off" = more than this AND more than 10% from TMDB's
+check_max_moves = 100        # most movies moved per run, in case something goes wrong
+
 # --- Your own movie flags (mogul.py movie flag adult) ---
 # The list, by TMDB number. Private (not on GitHub): back it up.
 flags = "mogul_userdata/movie/flags.json"

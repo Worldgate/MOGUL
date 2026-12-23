@@ -1,0 +1,502 @@
+"""mogul.py movie check: go through the movie library, find the broken and
+wrong movies, and have Radarr move them out of the way.
+
+  mogul.py movie check              check new and changed movies. Moves nothing
+  mogul.py movie check --move       the same, and Radarr tags/moves the problems
+                                    as it goes (also ones found by earlier runs)
+  mogul.py movie check --dry-run    show what --move would do with what's been
+                                    found so far. Checks nothing new
+  mogul.py movie check --ok 50433   you looked at it and it's fine (TMDB number
+                                    or part of the title): remembered, tag taken
+                                    off, and Radarr puts it back if it was moved
+  mogul.py movie check --report     just rebuild the report
+
+What each movie can come out as:
+
+  good         the credits match the name                          stays
+  needs-check  not sure, but it plays and the length fits          stays, tagged
+  broken       won't open, dead spots, or cut off early            moved
+  wrong-movie  the credits clearly say it's another movie          moved
+  review       not sure and the length is off, or something odd    moved
+
+Each file is checked once. It's recognized by TMDB number, size and modified
+date, so moving or renaming it doesn't matter, and replacing it with a better
+copy gets it checked again. Saved in [movie] check_record as it goes, so a
+long run can be stopped (Ctrl-C) and carried on any time.
+
+Radarr does the moving, so it always knows where a movie is. A movie is only
+moved if Radarr's file is the very same one that was checked (same name and
+size). Movies Radarr doesn't have stay put and are listed in the report.
+Nothing is ever deleted, renamed or downloaded.
+
+Replaced a bad movie with a good copy? Let Radarr put the new file in the same
+place, then --ok it: Radarr moves it home, and the new copy gets checked.
+"""
+
+import csv
+import fcntl
+import os
+import re
+import sys
+import time
+from collections import Counter
+
+from mogul_core import store, tmdb
+from mogul_core.progress import Bar
+
+from . import library, playable
+from .pull import find_units, fold
+
+SCHEMA = "mogul.movie.check"
+MOVED = {"broken": "check_radarr_broken", "wrong-movie": "check_radarr_wrong",
+         "review": "check_radarr_review"}
+PROBLEMS = ["broken", "wrong-movie", "review", "needs-check"]
+PART_RE = re.compile(r"\b(?:cd|disc|disk|part|pt)[ ._-]?(\d)\b", re.IGNORECASE)
+
+
+# ------------------------------------------------------------------ the record
+
+class Record:
+    def __init__(self, path):
+        self.path = path
+        self.saved = time.monotonic()
+        if os.path.exists(path):
+            try:
+                self.data = store.load(path)
+                self.data["movies"].items()
+            except (ValueError, KeyError, TypeError, AttributeError) as e:
+                sys.exit(f"The check record can't be read, so nothing was done: {path}\n  {e}")
+        else:
+            self.data = {"schema": SCHEMA, "schema_version": 1, "movies": {}}
+        self.movies = self.data["movies"]
+
+    def save(self):
+        store.save(self.path, self.data)
+        self.saved = time.monotonic()
+
+    def save_sometimes(self):
+        if time.monotonic() - self.saved > 30:
+            self.save()
+
+    def find(self, tid, size, mtime):
+        """The saved result for this exact file, or None if it's new or
+        changed. After a move the date may differ, so size is enough then."""
+        r = self.movies.get(f"{tid}:{size}")
+        if r is None:
+            return None
+        if r["mtime"] == mtime:
+            return r
+        if r.get("date_may_differ"):
+            r["mtime"] = mtime
+            r.pop("date_may_differ")
+            return r
+        return None
+
+
+# ------------------------------------------------------------------- one movie
+
+def movie_files(path, extensions):
+    """(main file, all its parts). Biggest video file, or every part of a
+    CD1/CD2 movie with the last one (where the credits are) as the main one."""
+    exts = tuple("." + e.lower().lstrip(".") for e in extensions)
+    if os.path.isfile(path):
+        return path, [path]
+    files = []
+    for d, _, names in os.walk(path):
+        for n in names:
+            if n.lower().endswith(exts):
+                full = os.path.join(d, n)
+                files.append((os.path.getsize(full), full))
+    if not files:
+        return None, []
+    main = max(files)[1]
+    m = PART_RE.search(os.path.basename(main))
+    if m:
+        def stem(p):
+            return PART_RE.sub("#", os.path.splitext(os.path.basename(p))[0]).lower()
+        parts = sorted((f for _, f in files if PART_RE.search(os.path.basename(f))
+                        and stem(f) == stem(main) and os.path.dirname(f) == os.path.dirname(main)),
+                       key=lambda f: int(PART_RE.search(os.path.basename(f)).group(1)))
+        if len(parts) > 1:
+            return parts[-1], parts
+    return main, [main]
+
+
+def length_off(minutes, runtime, allowed):
+    """How many minutes off, if it's more than allowed; else None."""
+    if not minutes or not runtime:
+        return None
+    diff = minutes - runtime
+    return diff if abs(diff) > max(allowed, runtime * 0.10) else None
+
+
+def judge(tid, credit, minutes, runtime, allowed):
+    """(result, why) from what the credits said and the length."""
+    status = credit.get("status", "unknown")
+    match = credit.get("match") or {}
+    says = f"{match.get('title')} ({match.get('year')}) {{tmdb-{match.get('id')}}}" if match else "?"
+    off = length_off(minutes, runtime, allowed)
+    length = f"{minutes:.0f} min, TMDB says {runtime}" if minutes and runtime else None
+
+    if status == "mismatch":
+        return "wrong-movie", f"credits say it's {says}"
+    if status == "confirmed" and match.get("id") not in (None, tid):
+        return "review", f"credits match {says}, not the number on the folder"
+    if status == "confirmed":
+        if off is not None and off < 0:
+            return "review", f"right movie, but it's short: {length}"
+        return "good", "credits match"
+    reason = {"weak": "only a few names in the credits matched",
+              "identified": f"credits say {says}"}.get(status, "no readable credits")
+    if off is not None:
+        return "review", f"{reason}, and the length is off: {length}"
+    return "needs-check", f"{reason}; " + (f"length fits ({length})" if length
+                                           else "TMDB has no length to compare")
+
+
+def match_id(m):
+    return m.get("id") or m.get("tmdb_id") if m else None
+
+
+def earlier_results(config, mcfg):
+    """Credits results `movie verify` already has, by file name, so those
+    don't get read again."""
+    from .credits import load_results
+    path = config.resolve(mcfg.get("verify_results", "mogul_cache/movie-verify_results.jsonl"))
+    out = {}
+    for r in load_results(path):
+        if r.get("status") in ("confirmed", "mismatch") and r.get("checked") and not r.get("error"):
+            out[os.path.basename((r.get("moved_to") or r["file"]).replace("(dry run) ", ""))] = r
+    return out
+
+
+class Checker:
+    """Loads the credits reader only when the first movie needs it."""
+
+    def __init__(self, args, config, mcfg):
+        from . import credits
+        from .verify import TMDBAdapter
+        self.credits, self.mcfg = credits, mcfg
+        credits.configure(mcfg)
+        store_dir = config.resolve(mcfg.get("tmdb_store", "mogul_cache/tmdb/movie"))
+        cache = config.resolve(mcfg.get("verify_cache", "mogul_cache/tmdb/verify_cache.sqlite"))
+        self.tmdb = TMDBAdapter(config, store_dir, cache)
+        self.langs = (args.langs or mcfg.get("verify_ocr_langs", "en")).split(",")
+        self.ocr_name = args.ocr or mcfg.get("verify_ocr", "auto")
+        self.ocr = None
+        self.earlier = {} if args.recheck else earlier_results(config, mcfg)
+        self.spots = int(mcfg.get("check_spots", 10))
+        self.allowed = float(mcfg.get("check_length_minutes", 10))
+
+    def check(self, tid, main, parts):
+        """{"result", "why", "note", "facts", "credits"} for one movie."""
+        if os.path.splitext(main)[1].lower() in playable.DISC_IMAGES:
+            return {"result": "needs-check", "why": "disc image or DVD file, can't be checked",
+                    "note": None, "facts": {}, "credits": None}
+        facts, notes, minutes = {}, [], 0
+        for p in parts:
+            t = playable.test(p, self.spots)
+            name = f"{os.path.basename(p)}: " if len(parts) > 1 else ""
+            if t["broken"]:
+                return {"result": "broken", "why": name + t["broken"], "note": None,
+                        "facts": t["facts"], "credits": None}
+            minutes += t["facts"].get("minutes") or 0
+            facts = t["facts"]
+            if t["note"]:
+                notes.append(name + t["note"])
+        if len(parts) > 1:
+            facts = {**facts, "minutes": round(minutes, 1), "parts": len(parts)}
+
+        r = self.earlier.get(os.path.basename(main))
+        if r and os.path.getmtime(main) <= time.mktime(time.strptime(r["checked"][:19], "%Y-%m-%dT%H:%M:%S")):
+            notes.append("credits read earlier by movie verify")
+        else:
+            if self.ocr is None:
+                self.ocr = self.credits.OCR(self.ocr_name, self.langs)
+            r = self.credits.identify(main, tmdb=self.tmdb, ocr=self.ocr)
+            playable.readable(main)      # drive gone while reading = not a result
+            if r.get("note"):
+                notes.append(r["note"])
+        m = r.get("match") or {}
+        credit = {"status": r.get("status"), "score": r.get("score"),
+                  "names": (r.get("matched_names") or [])[:10],
+                  "match": {"id": match_id(m), "title": m.get("title"), "year": m.get("year")} if m else None}
+        movie = self.tmdb.movie(tid) or {}
+        result, why = judge(tid, credit, minutes, movie.get("runtime"), self.allowed)
+        return {"result": result, "why": why, "note": "; ".join(notes) or None,
+                "facts": facts, "credits": credit}
+
+
+# ---------------------------------------------------------------------- Radarr
+
+class Mover:
+    """Tags and moves problem movies through Radarr."""
+
+    def __init__(self, config, mcfg, dry_run=False):
+        from modules.radarr import client
+        self.error = client.RadarrError
+        self.radarr = client.connect(config)
+        self.dry = dry_run
+        self.targets = {}
+        for result, key in MOVED.items():
+            folder = mcfg.get(key)
+            if not folder:
+                sys.exit(f"Set {key} under [movie] in mogul.local.toml: the Radarr root folder "
+                         f"for '{result}' movies.")
+            self.targets[result] = self.radarr.root_folder(folder)
+        self.by_tmdb = {m.get("tmdbId"): m["id"] for m in self.radarr.get("movie") or []}
+        self.limit = int(mcfg.get("check_max_moves", 100))
+        self.moves = 0
+
+    def movie(self, tid):
+        rid = self.by_tmdb.get(int(tid))
+        return self.radarr.get(f"movie/{rid}") if rid else None
+
+    def act(self, rec):
+        """Tag, and move if its result says so. Returns (word, detail)."""
+        result = rec["result"]
+        target = self.targets.get(result)
+        if target and self.moves >= self.limit:
+            return "LEFT", f"already moved {self.limit} this run (check_max_moves); next run carries on"
+        m = self.movie(rec["tmdb_id"])
+        if not m:
+            return "NOT IN RADARR", "stays where it is"
+        have = m.get("movieFile") or {}
+        name = os.path.basename((have.get("relativePath") or "").replace("\\", "/"))
+        if not m.get("hasFile") or not have:
+            return "SKIPPED", "Radarr doesn't have a file for this movie"
+        if name not in rec["files"] or have.get("size") != rec["files"][name]:
+            return "SKIPPED", f"Radarr's file is a different one ({name})"
+        path = m["path"].rstrip("/")
+        already = any(path.startswith(t + "/") for t in self.targets.values())
+        if self.dry:
+            if target and not already:
+                self.moves += 1
+            return "WOULD MOVE" if target and not already else "WOULD TAG", \
+                f"to {target}" if target and not already else result
+        tag = self.radarr.tag_ids([result])[result]
+        body = {"movieIds": [m["id"]], "tags": [tag], "applyTags": "add"}
+        self.radarr.call("PUT", "movie/editor", body=body)
+        rec["radarr"] = {"tag": result, "when": store.now()}
+        if not target or already:
+            return "TAGGED", result
+        rec["radarr"]["was"] = path
+        self.radarr.call("PUT", "movie/editor", body={
+            "movieIds": [m["id"]], "rootFolderPath": target, "moveFiles": True})
+        rec["radarr"]["moved_to"] = target
+        rec["date_may_differ"] = True
+        self.moves += 1
+        return "MOVED", f"to {target}"
+
+    def put_back(self, rec):
+        """After an OK: take our tag off, and send it back where it was."""
+        done = rec.get("radarr") or {}
+        m = self.movie(rec["tmdb_id"]) if done else None
+        if not m:
+            return "marked OK"
+        words = []
+        tags = self.radarr.tag_ids([done["tag"]])
+        self.radarr.call("PUT", "movie/editor", body={
+            "movieIds": [m["id"]], "tags": list(tags.values()), "applyTags": "remove"})
+        words.append(f"tag '{done['tag']}' removed")
+        path = m["path"].rstrip("/")
+        if done.get("was") and done.get("moved_to") and path.startswith(done["moved_to"] + "/"):
+            m = self.radarr.get(f"movie/{m['id']}")
+            m["path"] = done["was"]
+            m.pop("rootFolderPath", None)
+            self.radarr.call("PUT", f"movie/{m['id']}", params={"moveFiles": "true"}, body=m)
+            words.append(f"Radarr is moving it back to {done['was']}")
+            rec["date_may_differ"] = True
+        rec["radarr"] = None
+        return "marked OK, " + ", ".join(words)
+
+
+def wants_action(rec):
+    """A problem that hasn't been OK'd or dealt with yet."""
+    return rec["result"] in PROBLEMS and not rec.get("ok") and not rec.get("radarr")
+
+
+# ---------------------------------------------------------------------- report
+
+def write_report(config, record):
+    folder = config.reports
+    os.makedirs(folder, exist_ok=True)
+    txt, table = os.path.join(folder, "movie-check.txt"), os.path.join(folder, "movie-check.csv")
+    rows = sorted(record.movies.values(), key=lambda r: r["title"].lower())
+    groups = {p: [r for r in rows if r["result"] == p and not r.get("ok")] for p in PROBLEMS}
+    good = sum(1 for r in rows if r["result"] == "good" or r.get("ok"))
+    with open(txt, "w", encoding="utf-8") as f:
+        f.write(f"MOGUL movie check  {store.now()}\n\nGood: {good}\n")
+        for p in PROBLEMS:
+            f.write(f"{p}: {len(groups[p])}\n")
+        for p in PROBLEMS:
+            if groups[p]:
+                f.write(f"\n\n=== {p.upper()} ({len(groups[p])})\n")
+            for r in groups[p]:
+                f.write(f"\n{r['title']}  [{r['tmdb_id']}]\n    {r['why']}\n")
+                if r.get("note"):
+                    f.write(f"    note: {r['note']}\n")
+                done = r.get("radarr") or {}
+                state = f"moved to {done['moved_to']}" if done.get("moved_to") else \
+                    f"tagged {done['tag']}" if done else r.get("left") or "nothing done yet"
+                f.write(f"    {state}\n")
+    with open(table, "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(["result", "ok_by_hand", "tmdb_id", "title", "why", "note", "minutes", "video",
+                    "width", "height", "audio", "subtitles", "size", "radarr", "checked", "folder"])
+        for r in rows:
+            x = r.get("facts") or {}
+            done = r.get("radarr") or {}
+            w.writerow([r["result"], "yes" if r.get("ok") else "", r["tmdb_id"], r["title"], r["why"],
+                        r.get("note"), x.get("minutes"), x.get("video"), x.get("width"), x.get("height"),
+                        " ".join(f"{a['language']}:{a['codec']}" for a in x.get("audio") or []),
+                        " ".join(x.get("subtitles") or []), r["size"],
+                        done.get("moved_to") or done.get("tag") or r.get("left"), r["checked"], r["folder"]])
+    return txt, groups, good
+
+
+# ------------------------------------------------------------------------- run
+
+def mark_ok(args, config, mcfg, record):
+    problems = [r for r in record.movies.values() if r["result"] in PROBLEMS and not r.get("ok")]
+    chosen = []
+    for text in args.ok:
+        hits = [r for r in problems if str(r["tmdb_id"]) == text.strip()] or \
+               [r for r in problems if fold(text) in fold(r["title"])]
+        if len(hits) != 1:
+            lines = "\n".join(f"  {r['tmdb_id']:>8}  {r['title']}  ({r['result']})" for r in hits[:20])
+            sys.exit(f"'{text}' fits {len(hits)} movies on the problem list; nothing was changed."
+                     + (f" Use the number:\n{lines}" if hits else " See mogul_reports/movie-check.txt."))
+        chosen.append(hits[0])
+    mover = Mover(config, mcfg) if any(r.get("radarr") for r in chosen) else None
+    for r in chosen:
+        text = "marked OK"
+        if mover:
+            try:
+                text = mover.put_back(r)
+            except mover.error as e:
+                record.save()
+                sys.exit(f"{r['title']}: Radarr said no ({e}). Not marked OK; try again.")
+        r["ok"] = {"date": store.now(), "note": args.note}
+        record.save()
+        print(f"OK  {r['title']}: {text}")
+    write_report(config, record)
+    return 0
+
+
+def run(args, config):
+    mcfg = config.section("movie")
+    record = Record(config.resolve(mcfg.get("check_record", "mogul_userdata/movie/check.json")))
+    os.makedirs(os.path.dirname(record.path), exist_ok=True)
+    lock = open(record.path + ".lock", "w")
+    if not args.report:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            sys.exit("Another movie check is running. Wait for it, or stop it first.")
+    if args.report:
+        return summary(config, record)
+    if args.ok:
+        return mark_ok(args, config, mcfg, record)
+
+    moving = args.move or args.dry_run
+    print("MOGUL movie check  (" + ("DRY RUN: nothing is checked, tagged or moved" if args.dry_run
+          else "Radarr will tag and move the problems" if args.move
+          else "only looking: nothing is tagged or moved, add --move for that") + ")")
+    mover = Mover(config, mcfg, args.dry_run) if moving else None
+    folders = library.roots(config, args.path)
+    for f in folders:
+        print(f"  library: {f}")
+    extensions = mcfg.get("extensions", ["mkv", "mp4", "avi"])
+    units, unnamed = find_units(folders, extensions)
+    try:
+        imdb = store.load(library.imdb_map_path(config))
+    except (OSError, ValueError):
+        imdb = {}
+    units = [(t or imdb.get(i), p) for t, i, _, p in units]
+    units = [(t, p) for t, p in units if t]
+    print(f"  movies:  {len(units)}   already in the record: {len(record.movies)}\n")
+
+    checker, counts, checked, errors = None, Counter(), 0, 0
+    try:
+        with Bar("checking", len(units)) as bar:
+            for tid, path in units:
+                bar.step()
+                title = " ".join(library.ID_RE.sub("", os.path.basename(path)).split())
+                try:
+                    main, parts = movie_files(path, extensions)
+                    if not main:
+                        counts["no video file"] += 1
+                        continue
+                    st = os.stat(main)
+                    rec = record.find(tid, st.st_size, int(st.st_mtime))
+                    if rec and args.recheck and rec["result"] in PROBLEMS and not rec.get("ok") \
+                            and not args.dry_run:
+                        rec = None
+                    if rec is None:
+                        if args.dry_run:
+                            counts["not checked yet"] += 1
+                            continue
+                        if args.limit and checked >= args.limit:
+                            counts["not checked yet"] += 1
+                            continue
+                        checker = checker or Checker(args, config, mcfg)
+                        started = time.time()
+                        found = checker.check(tid, main, parts)
+                        rec = {"tmdb_id": tid, "title": title, "size": st.st_size,
+                               "mtime": int(st.st_mtime),
+                               "files": {os.path.basename(p): os.path.getsize(p) for p in parts},
+                               **found, "checked": store.now(),
+                               "seconds": round(time.time() - started, 1), "ok": None, "radarr": None}
+                        for k, old in list(record.movies.items()):   # this file replaced that one
+                            if old["tmdb_id"] == tid and old["folder"] == path:
+                                del record.movies[k]
+                        record.movies[f"{tid}:{st.st_size}"] = rec
+                        checked += 1
+                        counts[rec["result"]] += 1
+                        if rec["result"] != "good":
+                            bar.print(f"{rec['result'].upper():<12} {title}\n{'':<13}{rec['why']}")
+                    errors = 0
+                except (playable.StorageError, OSError, tmdb.TMDBError) as e:
+                    counts["couldn't be checked"] += 1
+                    errors += 1
+                    bar.print(f"ERROR        {title}: {e}")
+                    if errors >= 5:
+                        bar.print("\nFive in a row failed, so this looks like a drive or network problem, "
+                                  "not the movies. Stopping. Nothing was marked broken because of it.")
+                        break
+                    continue
+                rec["folder"], rec["title"] = path, title
+                if mover and wants_action(rec):
+                    try:
+                        word, detail = mover.act(rec)
+                    except (mover.error, SystemExit) as e:   # try again next run
+                        rec["radarr"] = None
+                        word, detail = "RADARR ERROR", str(e)[:200]
+                    left = None if word in ("TAGGED", "MOVED") else f"{word.lower()}: {detail}"
+                    news = left is None or left != rec.get("left") or args.dry_run
+                    rec["left"] = left
+                    counts["left for next run" if word == "LEFT" else word.lower()] += 1
+                    if news and word != "LEFT":
+                        bar.print(f"{word:<13} {title}  ({rec['result']}: {rec['why']})  {detail}")
+                    if not args.dry_run:
+                        record.save()
+                if not args.dry_run:
+                    record.save_sometimes()
+    except KeyboardInterrupt:
+        print("\nStopped. Run the same command again to carry on.")
+    finally:
+        if not args.dry_run:
+            record.save()
+
+    print("\nThis run: " + (", ".join(f"{v} {k}" for k, v in counts.items()) or "nothing new"))
+    if unnamed:
+        print(f"{unnamed} video file(s) have no {{tmdb-...}} number, so they weren't checked.")
+    return 0 if args.dry_run else summary(config, record)
+
+
+def summary(config, record):
+    txt, groups, good = write_report(config, record)
+    print("So far:   " + ", ".join([f"{good} good"] + [f"{len(groups[p])} {p}" for p in PROBLEMS]))
+    print(f"Report:   {txt}  (and .csv)")
+    return 0

@@ -11,6 +11,8 @@ ACTIONS = {
     "compare": "Compare your library with a streaming service's movie list (Netflix, Prime...)",
     "verify": "Read each movie's credits (OCR) to check it's really that movie; sort into folders "
               "by how sure (confirmed / identified / mismatch / weak / unknown)",
+    "check": "Go through the library: find broken and wrong movies (each file once), and with --move "
+             "have Radarr tag them and move them out",
     "radarr": "Same as: mogul.py radarr add (movies from TMDB into Radarr by date, actor, "
               "director, studio, genre; junk filtered)",
 }
@@ -35,6 +37,9 @@ def run(action, args, config):
     if action == "verify":
         from . import verify
         return verify.run(args, config)
+    if action == "check":
+        from . import check
+        return check.run(args, config)
     if action == "radarr":
         from modules.radarr import add
         return add.run(args, config)
@@ -89,6 +94,23 @@ def add_arguments(action, parser):
                             help="only list the matches, move nothing")
         parser.add_argument("--dry-run", action="store_true",
                             help="show what would move, move nothing")
+    elif action == "check":
+        parser.add_argument("--move", action="store_true",
+                            help="have Radarr tag the problems and move them out, as it goes")
+        parser.add_argument("--dry-run", action="store_true",
+                            help="show what --move would do with the results so far; checks nothing new")
+        parser.add_argument("--limit", type=int, metavar="N", help="check at most N new movies this run")
+        parser.add_argument("--path", action="append", metavar="FOLDER",
+                            help="check this folder instead of [movie] library (repeatable)")
+        parser.add_argument("--ok", action="append", metavar="MOVIE",
+                            help="mark a problem movie as fine: TMDB number or part of the title")
+        parser.add_argument("--note", metavar="TEXT", help="with --ok: your own note")
+        parser.add_argument("--recheck", action="store_true",
+                            help="check the problem movies again (not the good or OK'd ones)")
+        parser.add_argument("--report", action="store_true", help="only rebuild the report")
+        parser.add_argument("--ocr", choices=["auto", "easyocr", "tesseract"],
+                            help="credits reader (default: [movie] verify_ocr)")
+        parser.add_argument("--langs", metavar="LIST", help="credits languages, e.g. en,ja")
     elif action == "flag":
         parser.add_argument("name", nargs="?", metavar="FLAG", help="the flag, e.g. adult")
         parser.add_argument("--path", metavar="FOLDER",
