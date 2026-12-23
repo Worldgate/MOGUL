@@ -463,6 +463,22 @@ requirements-gpu.txt = that + easyocr (GPU boxes like Saturn, RTX 3090; protosta
   rename; other drive = copytree to `.part`, compare every file's size,
   rename, then remove the original. Report `mogul_reports/movie-pull_*.json`
   with from -> to (no undo command yet).
+- **Changed 2026-12-23 (Mavrick):** `[movie] pull_source` / `pull_target`
+  (mogul.local.toml) are the defaults for `--path` / `--to`; with
+  pull_target set a plain run MOVES (`--dry-run` / `--list` to look).
+  Only the movie's own folder moves, no decade folder
+  (`pull_keep_folders = false`; `--keep-folders`). **Saved TMDB
+  info first** (his call): the cache decides for every movie that has a
+  file there, and nothing goes online if all do. Only for movies without
+  one do `--cast/--director/--crew` ask TMDB for the person's movie list
+  (`person/<id>/movie_credits`, including adult performers) and match the
+  numbers in the folder names; wildcards = saved info only. TMDB person
+  numbers work in place of names.
+- `movie tmdb` with no arguments covers `library` + `pull_source` (folders
+  missing on this machine are skipped with a warning). `{imdb-tt...}`
+  names: looked up once with TMDB `/find`, remembered in `[movie]
+  imdb_map` (default `mogul_cache/tmdb/imdb_ids.json`), used by pull too.
+  Tested 2026-12-23 against a fake TMDB, not the real one.
 - Tested 2026-11-18 on a fake library: wildcards, accents, AND/OR, genre +
   title + runtime, no-studio, dry run, move to another filesystem
   (/dev/shm), re-run, --to inside library refused.

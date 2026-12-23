@@ -13,6 +13,15 @@ import sys
 ID_RE = re.compile(r"[\[{(]tmdb(?:id)?[-=_ ](\d+)[\]})]", re.IGNORECASE)
 
 
+IMDB_RE = re.compile(r"[\[{(]imdb(?:id)?[-=_ ](tt\d+)[\]})]", re.IGNORECASE)
+
+
+def imdb_map_path(config):
+    """Small file remembering which IMDb number is which TMDB number, for
+    folders named {imdb-tt...}. Filled in by `movie tmdb`."""
+    return config.resolve(config.section("movie").get("imdb_map", "mogul_cache/tmdb/imdb_ids.json"))
+
+
 def roots(config, paths=None):
     """The library folders: --path ones if given, else [movie] library."""
     if paths:

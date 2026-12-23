@@ -156,6 +156,17 @@ watch_region = "US"
 # Where each service's dated movie list is kept (re-downloadable).
 providers_store = "mogul_cache/tmdb/providers"
 
+# --- Pull movies out by person, studio... (mogul.py movie pull) ---
+# Set the real folders in mogul.local.toml:
+#   pull_source = "/media/Movies/movies-bulk"       # where to look (else: library)
+#   pull_target = "/media/Movies/movies-incoming"   # where they go
+# `movie tmdb` also downloads info for everything in pull_source, and
+# `movie pull` searches that saved info first.
+# With pull_target set, `movie pull --cast NAME` MOVES the matches; add
+# --dry-run to look first. Without it (and without --to) it only lists.
+# false = just the movie's own folder; true = keep 1990-1999/ and so on.
+pull_keep_folders = false
+
 # --- Credits check (mogul.py movie verify) ---
 # Reads each movie's credits (OCR) and checks the names against TMDB, then
 # moves it into <verify_target>/<result>/. Set the real folders in

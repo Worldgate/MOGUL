@@ -18,8 +18,10 @@ downloaded again. Already-saved movies are skipped unless --refresh or
 
 Where the IDs come from: TMDB IDs on the command line, or names like
 "Fight Club (1999) {tmdb-550}" (also [tmdbid-550], {tmdb=550}) found in
-the folders given with --path or [movie] library. Read-only on the movie
-folders: nothing there is touched.
+the folders given with --path, or by default [movie] library plus
+[movie] pull_source. Folders named with an IMDb number instead
+({imdb-tt0085498}) are looked up on TMDB once and remembered. Read-only on
+the movie folders: nothing there is touched.
 """
 
 import concurrent.futures
@@ -34,6 +36,8 @@ import time
 from mogul_core import store, tmdb
 from mogul_core.progress import fmt_duration
 
+from .library import IMDB_RE, imdb_map_path
+
 ID_RE = re.compile(r"[\[{(]tmdb(?:id)?[-=_ ](\d+)[\]})]", re.IGNORECASE)
 
 DEFAULT_APPEND = ["credits", "images", "videos", "release_dates", "external_ids",
@@ -44,8 +48,9 @@ DEFAULT_VIDEO_EXT = ["mkv", "mp4", "m4v", "avi", "mov", "wmv", "mpg", "mpeg", "t
 
 def ids_from_folders(folders, video_ext):
     """Walk the folders. Returns ({id: first name it was seen in},
-    [video files with no TMDB ID in their name or any folder above them])."""
-    found, missing = {}, []
+    [video files with no number in their name or any folder above them],
+    {IMDb number: first name it was seen in} for names with only that)."""
+    found, missing, imdb = {}, [], {}
     exts = {"." + e.lower().lstrip(".") for e in video_ext}
     for root in folders:
         root = os.path.abspath(os.path.expanduser(root))
@@ -55,17 +60,82 @@ def ids_from_folders(folders, video_ext):
         for dirpath, dirnames, filenames in os.walk(root):
             dirnames.sort()
             rel_dir = os.path.relpath(dirpath, root)
-            dir_ids = [] if rel_dir == "." else ID_RE.findall(rel_dir)
+            dir_ids = [] if rel_dir == "." else ID_RE.findall(rel_dir) + IMDB_RE.findall(rel_dir)
             for d in dirnames:
-                for m in ID_RE.findall(d):
+                tmdb_ids = ID_RE.findall(d)
+                for m in tmdb_ids:
                     found.setdefault(int(m), os.path.join(dirpath, d))
+                if not tmdb_ids and not dir_ids:
+                    for m in IMDB_RE.findall(d):
+                        imdb.setdefault(m.lower(), os.path.join(dirpath, d))
             for name in sorted(filenames):
                 file_ids = ID_RE.findall(name)
                 for m in file_ids:
                     found.setdefault(int(m), os.path.join(dirpath, name))
+                if not file_ids and not dir_ids:
+                    file_imdb = IMDB_RE.findall(name)
+                    for m in file_imdb:
+                        imdb.setdefault(m.lower(), os.path.join(dirpath, name))
+                    if file_imdb:
+                        continue
                 if not file_ids and not dir_ids and os.path.splitext(name)[1].lower() in exts:
                     missing.append(os.path.join(dirpath, name))
-    return found, missing
+    return found, missing, imdb
+
+
+def default_folders(config, mcfg):
+    """[movie] library + pull_source, leaving out any not on this machine."""
+    lib = mcfg.get("library") or []
+    folders = [lib] if isinstance(lib, str) else list(lib)
+    src = mcfg.get("pull_source") or []
+    folders += [src] if isinstance(src, str) else list(src)
+    out = []
+    for f in dict.fromkeys(config.resolve(f) for f in folders):
+        if os.path.isdir(f):
+            out.append(f)
+        else:
+            print(f"  WARNING: folder not found, skipped: {f}")
+    if folders and not out:
+        sys.exit("None of the movie folders were found. Is the drive mounted?")
+    return out
+
+
+def resolve_imdb(config, imdb, per_second, jobs, dry_run):
+    """{IMDb number: where} -> {TMDB number: where}. Remembers the answers.
+    Returns that and the ones TMDB doesn't know."""
+    path = imdb_map_path(config)
+    try:
+        known = store.load(path)
+    except (OSError, ValueError):
+        known = {}
+    todo = [i for i in imdb if i not in known]
+    if todo and dry_run:
+        print(f"  {len(todo)} IMDb number(s) would be looked up on TMDB")
+    elif todo:
+        print(f"  looking up {len(todo)} IMDb number(s) on TMDB ...", flush=True)
+        client = tmdb.Client(config, per_second=per_second)
+
+        def find(i):
+            try:
+                hits = client.get(f"find/{i}", {"external_source": "imdb_id"}).get("movie_results", [])
+                return i, (hits[0]["id"] if hits else None), None
+            except tmdb.BadKey:
+                raise
+            except tmdb.TMDBError as e:
+                return i, None, str(e)
+
+        try:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
+                for i, tid, err in pool.map(find, todo):
+                    if err:
+                        print(f"  WARNING: {i}: {err}")
+                    elif tid:
+                        known[i] = tid
+        except tmdb.BadKey as e:
+            sys.exit(f"TMDB refused the API key: {e}. Check secrets.toml [tmdb].")
+        store.save(path, known)
+    return ({known[i]: w for i, w in imdb.items() if i in known},
+            [{"imdb_id": i, "where": w} for i, w in imdb.items() if i not in known])
 
 
 def saved_age_days(path):
@@ -97,21 +167,24 @@ def run(args, config):
 
     # 1. which movies
     sources = {}
-    missing = []
+    missing, unknown_imdb = [], []
     for raw in args.ids:
         if not raw.isdigit():
             sys.exit(f"Not a TMDB ID: {raw} (numbers only, e.g. 550)")
         sources.setdefault(int(raw), "command line")
     if not args.ids:
-        lib = mcfg.get("library") or []
-        folders = args.path or ([lib] if isinstance(lib, str) else list(lib))
+        folders = args.path or default_folders(config, mcfg)
         if not folders:
             sys.exit("Give TMDB IDs (mogul.py movie tmdb 550 603), or --path FOLDER, "
                      "or set [movie] library in mogul.local.toml.")
-        found, missing = ids_from_folders([config.resolve(f) for f in folders], video_ext)
+        found, missing, imdb = ids_from_folders([config.resolve(f) for f in folders], video_ext)
         sources.update(found)
+        if imdb:
+            more, unknown_imdb = resolve_imdb(config, imdb, per_second, args.jobs, args.dry_run)
+            for tid, where in more.items():
+                sources.setdefault(tid, where)
     print(f"  movies:    {len(sources)}"
-          + (f"  ({len(missing)} video file(s) with no {{tmdb-ID}} in the name)" if missing else ""))
+          + (f"  ({len(missing)} video file(s) with no {{tmdb-ID}} or {{imdb-tt...}} in the name)" if missing else ""))
 
     # 2. which ones need downloading
     todo, skipped = [], []
@@ -131,7 +204,8 @@ def run(args, config):
 
     report = {"action": "movie tmdb", "started": store.now(), "dry_run": args.dry_run,
               "append": append, "saved": [], "already_saved": len(skipped),
-              "not_found": [], "errors": [], "no_tmdb_id": missing}
+              "not_found": [], "errors": [], "no_tmdb_id": missing,
+              "imdb_not_on_tmdb": unknown_imdb}
 
     if args.dry_run:
         for tid in todo:
@@ -219,7 +293,7 @@ def run(args, config):
     print(f"Saved: {len(report['saved'])}   already saved: {len(skipped)}   "
           f"not found: {len(report['not_found'])}   errors: {len(report['errors'])}")
     if missing:
-        print(f"{len(missing)} video file(s) have no {{tmdb-ID}} in their name or folder "
+        print(f"{len(missing)} video file(s) have no {{tmdb-ID}} or {{imdb-tt...}} in their name or folder "
               "(listed in the report).")
     print(f"Report: {rpath}")
     return 1 if report["errors"] else 0

@@ -4,7 +4,7 @@ ACTIONS = {
     "tmdb": "Download each movie's TMDB info (credits, images, videos, release dates...) "
             "into the local TMDB copy",
     "pull": "Find movies by director, cast, studio, genre, title...; list them, or move them "
-            "to another folder with --to",
+            "to another folder (--to, or pull_target in the settings)",
     "count": "Count how many of your movies each actor, director, studio... is in (changes nothing)",
     "compare": "Compare your library with a streaming service's movie list (Netflix, Prime...)",
     "verify": "Read each movie's credits (OCR) to check it's really that movie; sort into folders "
@@ -43,7 +43,7 @@ def add_arguments(action, parser):
                                  "IDs are read from folder/file names like {tmdb-550}")
         parser.add_argument("--path", action="append", metavar="FOLDER",
                             help="read {tmdb-ID} from names in this folder and its subfolders "
-                                 "(repeatable; default: [movie] library in mogul.toml)")
+                                 "(repeatable; default: [movie] library and pull_source)")
         parser.add_argument("--refresh", action="store_true",
                             help="download again even if already saved")
         parser.add_argument("--older-than", type=float, metavar="DAYS",
@@ -73,12 +73,17 @@ def add_arguments(action, parser):
         parser.add_argument("--max-votes", type=int, metavar="N",
                             help="only movies with N or fewer votes on TMDB (obscure stuff)")
         parser.add_argument("--to", metavar="FOLDER",
-                            help="move matching movies here (keeps the decade folders). "
-                                 "Without it, nothing moves: matches are just listed")
+                            help="move matching movies here (default: [movie] pull_target; "
+                                 "if neither is set, matches are only listed)")
         parser.add_argument("--path", action="append", metavar="FOLDER",
-                            help="look in this folder instead of [movie] library (repeatable)")
+                            help="look in this folder (repeatable; default: [movie] pull_source, "
+                                 "else [movie] library)")
+        parser.add_argument("--keep-folders", action="store_true",
+                            help="keep the decade folders (default: just the movie's own folder)")
+        parser.add_argument("--list", action="store_true",
+                            help="only list the matches, move nothing")
         parser.add_argument("--dry-run", action="store_true",
-                            help="with --to: show what would move, move nothing")
+                            help="show what would move, move nothing")
     elif action == "count":
         from .count import CHOICES
         parser.add_argument("--by", action="append", choices=CHOICES, metavar="LIST",

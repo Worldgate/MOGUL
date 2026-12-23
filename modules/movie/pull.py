@@ -1,32 +1,40 @@
-"""mogul.py movie pull: find movies by director, cast, crew or studio
-(using the TMDB info saved by `movie tmdb`), and move them out of the
-library into another folder.
+"""mogul.py movie pull: find movies by director, cast, crew, studio...
+and move their folders somewhere else.
 
-Without --to it only LISTS what matches. With --to it moves each matching
-movie folder there, keeping its place in the layout:
+  mogul.py movie pull --cast "Laura Gemser" --dry-run     show what would move
+  mogul.py movie pull --cast "Laura Gemser"               move them
 
-    <root>/1990-1999/Fight Club (1999) {tmdb-550}
- -> <to>/1990-1999/Fight Club (1999) {tmdb-550}
+Settings, in mogul.local.toml under [movie] (the options override them):
+  pull_source = "/media/Movies/movies-bulk"       where to look  (--path)
+  pull_target = "/media/Movies/movies-incoming"   where they go  (--to)
+  pull_keep_folders = false                       true keeps decade folders
 
-Examples:
-  mogul.py movie pull --title "*making*" --genre Documentary
-  mogul.py movie pull --genre Documentary --max-runtime 60 --to /media/Movies/pulled-docs
-  mogul.py movie pull --director "Uwe Boll" --to /media/Movies/pulled --dry-run
-  mogul.py movie pull --studio "*asylum*" --to /media/Movies/pulled
+No pull_source: looks in [movie] library. No pull_target and no --to: it
+only LISTS the matches. With pull_target set, a plain run MOVES them; add
+--dry-run (or --list) to look first.
 
-Matching:
-  - Names are matched ignoring upper/lower case and accents
-    ("penelope cruz" matches "Penélope Cruz").
-  - * is a wildcard: --studio "*asylum*" matches "The Asylum".
-  - The same option given twice = either one (--cast A --cast B: A or B).
-  - Different options = all of them (--director A --studio B: both).
+Only the movie's own folder moves (pull_keep_folders = false):
+    <source>/1970-1979/Some Movie (1975) {tmdb-123}
+ -> <target>/Some Movie (1975) {tmdb-123}
 
-Never overwrites: if the spot in --to is taken, that movie is SKIPPED.
+How it finds them:
+  - It reads the TMDB info saved by `movie tmdb` and matches the numbers in
+    your folder names: {tmdb-123} or {imdb-tt0123456}. If everything is
+    saved, it doesn't go online at all. Run `movie tmdb` first to bring the
+    saved info up to date (it covers [movie] library and pull_source).
+  - Movies with no saved info: --cast, --director and --crew ask TMDB for
+    that person's movie list and match against that instead. Anything else
+    can't be checked and is counted at the end.
+  - Upper/lower case and accents don't matter. * is a wildcard.
+  - The same option twice = either one. Different options = all of them.
+
+Never overwrites: if the spot in the target is taken, that movie is SKIPPED.
 Never deletes: a move on the same drive is a rename; across drives the
 folder is copied, every file's size checked, and only then the original
 removed. The report has from -> to for every move, so they can be put back.
 """
 
+import argparse
 import fnmatch
 import os
 import shutil
@@ -34,9 +42,11 @@ import sys
 import time
 import unicodedata
 
-from mogul_core import store
+from mogul_core import store, tmdb
 
 from . import library
+
+PEOPLE = ("cast", "director", "crew")
 
 
 def fold(text):
@@ -55,6 +65,14 @@ def matches(patterns, names):
     return None
 
 
+def people_names(people):
+    """Names plus TMDB person numbers, so either can be searched for."""
+    out = []
+    for c in people:
+        out += [c.get("name", ""), str(c.get("id", ""))]
+    return out
+
+
 def check(data, args):
     """None if the movie doesn't match; otherwise a list of reasons."""
     t = data.get("tmdb", {})
@@ -67,9 +85,9 @@ def check(data, args):
     reasons = []
 
     tests = [
-        ("director", args.director, [c.get("name", "") for c in crew if c.get("job") == "Director"]),
-        ("cast", args.cast, [c.get("name", "") for c in cast]),
-        ("crew", args.crew, [c.get("name", "") for c in crew]),
+        ("director", args.director, people_names(c for c in crew if c.get("job") == "Director")),
+        ("cast", args.cast, people_names(cast)),
+        ("crew", args.crew, people_names(crew)),
         ("studio", args.studio, studios),
         ("genre", args.genre, [g.get("name", "") for g in t.get("genres", [])]),
         ("title", args.title, [x for x in (t.get("title"), t.get("original_title")) if x]),
@@ -144,6 +162,79 @@ def move(src, dst):
     return "copied"
 
 
+def ids_in(name):
+    """(tmdb number or None, imdb number or None) from a folder/file name."""
+    t, i = library.ID_RE.search(name), library.IMDB_RE.search(name)
+    return (int(t.group(1)) if t else None), (i.group(1).lower() if i else None)
+
+
+def find_units(folders, extensions):
+    """Every movie folder (or loose file) with a TMDB or IMDb number in its
+    name: [(tmdb, imdb, root, path)]. Plus how many video files have no
+    number anywhere in their path."""
+    exts = tuple("." + e.lower().lstrip(".") for e in extensions)
+    units, unnamed = [], 0
+    for root in folders:
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames.sort()
+            keep = []
+            for d in dirnames:
+                t, i = ids_in(d)
+                if t or i:
+                    units.append((t, i, root, os.path.join(dirpath, d)))
+                else:
+                    keep.append(d)
+            dirnames[:] = keep
+            for name in sorted(filenames):
+                t, i = ids_in(name)
+                if t or i:
+                    units.append((t, i, root, os.path.join(dirpath, name)))
+                elif name.lower().endswith(exts):
+                    unnamed += 1
+    return units, unnamed
+
+
+class PeopleClient:
+    """TMDB client whose person search includes people TMDB marks as adult
+    performers (otherwise they'd come back as "nobody called that")."""
+
+    def __init__(self, client):
+        self.client = client
+
+    def get(self, path, params=None):
+        params = dict(params or {})
+        if "include_adult" in params:
+            params["include_adult"] = "true"
+        return self.client.get(path, params)
+
+
+def people_movies(client, args, language):
+    """({tmdb number: why}, [names]) for --cast / --director / --crew.
+    Same option twice = either, different options = all."""
+    from modules.radarr import add  # shares its name -> TMDB person lookup
+
+    client = PeopleClient(client)
+    sets, who = [], []
+    for kind in PEOPLE:
+        values = getattr(args, kind)
+        if not values:
+            continue
+        found = {}
+        for text in values:
+            pid, name = add.resolve_person(client, text)
+            who.append(f"{kind}: {name} (TMDB person {pid})")
+            pc = client.get(f"person/{pid}/movie_credits", {"language": language})
+            for c in pc.get("cast" if kind == "cast" else "crew", []):
+                if kind == "cast" and args.top and (c.get("order") or 0) >= args.top:
+                    continue
+                if kind == "director" and c.get("job") != "Director":
+                    continue
+                found.setdefault(c["id"], f"{kind}: {name}")
+        sets.append(found)
+    ids = set(sets[0]).intersection(*sets[1:])
+    return {i: "; ".join(s[i] for s in sets) for i in ids}, who
+
+
 def run(args, config):
     if not any([args.director, args.cast, args.crew, args.studio, args.genre, args.title,
                 args.no_studio, args.max_votes is not None, args.max_runtime is not None]):
@@ -151,42 +242,113 @@ def run(args, config):
                  "--title, --no-studio, --max-runtime or --max-votes (see --help).")
     mcfg = config.section("movie")
     store_dir = config.resolve(mcfg.get("tmdb_store", "mogul_cache/tmdb/movie"))
-    to = os.path.abspath(os.path.expanduser(args.to)) if args.to else None
-    folders = library.roots(config, args.path)
+    to = None
+    if args.to:
+        to = os.path.abspath(os.path.expanduser(args.to))
+    elif mcfg.get("pull_target"):
+        to = config.resolve(mcfg["pull_target"])
+    if args.list:
+        to = None
+    keep = args.keep_folders or bool(mcfg.get("pull_keep_folders", False))
+    source = args.path or mcfg.get("pull_source") or None
+    folders = library.roots(config, [source] if isinstance(source, str) else source)
 
-    mode = "list only, add --to FOLDER to move" if not to else \
-        ("DRY RUN, nothing will be moved" if args.dry_run else f"moving to {to}")
+    mode = "list only, nothing moves" if not to else \
+        (f"DRY RUN, nothing will be moved; target {to}" if args.dry_run else f"moving to {to}")
     print(f"MOGUL movie pull ({mode})")
-    for f in folders:
-        print(f"  reading names in {f} ...")
     if to:
         for f in folders:
             if os.path.commonpath([f, to]) == f:
-                sys.exit(f"--to can't be inside the library folder ({f}).")
+                sys.exit(f"The target can't be inside the folder being searched ({f}).")
 
-    units = library.find_units(folders)
-    print(f"  movies:    {len(units)}")
-    print()
+    for f in folders:
+        print(f"  reading names in {f} ...", flush=True)
+    units, unnamed = find_units(folders, mcfg.get("extensions", ["mkv", "mp4", "avi"]))
+    try:
+        imdb = dict(store.load(library.imdb_map_path(config)))
+    except (OSError, ValueError):
+        imdb = {}
 
-    report = {"action": "movie pull", "started": store.now(), "dry_run": args.dry_run,
-              "to": to, "filters": {k: v for k, v in vars(args).items()
-                                    if k in ("director", "cast", "crew", "studio", "genre", "title",
-                                             "top", "no_studio", "max_runtime", "max_votes")
-                                    and v not in (None, False)},
-              "matched": [], "moved": [], "skipped": [], "errors": [], "no_tmdb_data": []}
     cache = {}
-    for tid, root, path in units:
+
+    def saved(tid):
+        """The saved TMDB info for a movie, or None."""
         if tid not in cache:
             try:
                 cache[tid] = store.load(os.path.join(store_dir, f"{tid}.json"))
             except (OSError, ValueError):
                 cache[tid] = None
-        data = cache[tid]
+        return cache[tid]
+
+    def has_saved(tid):
+        return bool(tid) and os.path.exists(os.path.join(store_dir, f"{tid}.json"))
+
+    unsaved = [u for u in units if not has_saved(u[0] or imdb.get(u[1]))]
+    print(f"  movies:    {len(units)}   with saved TMDB info: {len(units) - len(unsaved)}   "
+          f"without: {len(unsaved)}", flush=True)
+
+    # ---- some have no saved info: ask TMDB for the person's movie list
+    people = [n for k in PEOPLE for n in getattr(args, k) or []]
+    lookup, client = None, None
+    if unsaved and people and not any("*" in n for n in people):
+        print("  asking TMDB about the ones without ...", flush=True)
+        try:
+            client = tmdb.Client(config, per_second=float(mcfg.get("tmdb_requests_per_second", 20)))
+            lookup, who = people_movies(client, args, mcfg.get("tmdb_language", "en-US"))
+            for w in who:
+                print(f"    {w}")
+            print(f"    TMDB lists {len(lookup)} matching movie(s)")
+            if any(t is None and i not in imdb for t, i, _, _ in unsaved):
+                for tid in lookup:
+                    num = client.get(f"movie/{tid}/external_ids").get("imdb_id")
+                    if num:
+                        imdb[num.lower()] = tid
+        except tmdb.BadKey as e:
+            sys.exit(f"TMDB refused the API key: {e}. Check secrets.toml [tmdb].")
+        except tmdb.TMDBError as e:
+            print(f"  WARNING: TMDB didn't answer ({e}). Some movies without saved info "
+                  "may be missed.")
+        except SystemExit as e:  # name not found / several people: saved info still works
+            print(f"  WARNING: {e}\n  Using only the saved info.")
+    print()
+
+    # the same filters without the people, for movies TMDB already matched
+    others = argparse.Namespace(**vars(args))
+    others.cast = others.director = others.crew = None
+    others.top = None
+    has_others = any([args.studio, args.genre, args.title, args.no_studio,
+                      args.max_votes is not None, args.max_runtime is not None])
+
+    report = {"action": "movie pull", "started": store.now(), "dry_run": args.dry_run,
+              "source": folders, "to": to, "keep_folders": keep,
+              "filters": {k: v for k, v in vars(args).items()
+                          if k in ("director", "cast", "crew", "studio", "genre", "title",
+                                   "top", "no_studio", "max_runtime", "max_votes")
+                          and v not in (None, False)},
+              "matched": [], "moved": [], "skipped": [], "errors": [], "no_tmdb_data": []}
+    planned = set()
+
+    for tid, imdb_id, root, path in units:
+        if tid is None:
+            tid = imdb.get(imdb_id)
         rel = os.path.relpath(path, root)
-        if data is None:
+        data = saved(tid) if tid else None
+        if data is not None:
+            reasons = check(data, args)
+        elif lookup is None:
             report["no_tmdb_data"].append(rel)
             continue
-        reasons = check(data, args)
+        elif tid in lookup:
+            reasons = [lookup[tid]]
+            if has_others:
+                try:
+                    more = check({"tmdb": client.get(f"movie/{tid}")}, others)
+                except tmdb.TMDBError:
+                    report["no_tmdb_data"].append(rel)
+                    continue
+                reasons = None if more is None else reasons + more
+        else:
+            continue
         if reasons is None:
             continue
         why = "; ".join(reasons)
@@ -194,11 +356,12 @@ def run(args, config):
         if not to:
             print(f"MATCH  {rel}   [{why}]")
             continue
-        dst = os.path.join(to, rel)
-        if os.path.exists(dst) or os.path.exists(dst + ".part"):
+        dst = os.path.join(to, rel if keep else os.path.basename(path))
+        if dst in planned or os.path.exists(dst) or os.path.exists(dst + ".part"):
             print(f"SKIP   {rel}   (already something at the destination)")
             report["skipped"].append({"from": path, "to": dst, "reason": "destination taken"})
             continue
+        planned.add(dst)
         if args.dry_run:
             print(f"WOULD MOVE {rel}   [{why}]")
             continue
@@ -223,5 +386,8 @@ def run(args, config):
     if report["no_tmdb_data"]:
         print(f"{len(report['no_tmdb_data'])} movie(s) have no saved TMDB info yet and "
               "weren't checked (run: mogul.py movie tmdb).")
+    if unnamed:
+        print(f"{unnamed} video file(s) have no {{tmdb-...}} or {{imdb-tt...}} number in their "
+              "name or folder, so they couldn't be checked.")
     print(f"Report: {rpath}")
     return 1 if report["errors"] else 0
