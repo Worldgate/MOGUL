@@ -102,7 +102,8 @@ def play(path, index, at, length=3):
 
 
 def test(path, spots=10, short_minutes=5):
-    """{"broken": reason or None, "note": text or None, "facts": {...}}"""
+    """{"broken": reason or None, "note": text or None, "facts": {...}}, plus
+    "unsure": text when it plays but somebody should have a look."""
     readable(path)
     info = header(path)
     if info is None:
@@ -154,8 +155,11 @@ def test(path, spots=10, short_minutes=5):
     if dead:
         return {"broken": f"dead spot at {', '.join(dead)}", "note": None, "facts": facts}
     if damaged and len(damaged) >= max(spots / 2, 1):
-        return {"broken": f"damaged video at {len(damaged)} of {spots} spots tested "
-                          f"({', '.join(damaged[:5])})", "note": None, "facts": facts}
+        # It plays at every spot, so it isn't called broken: TV recordings often
+        # complain wherever you jump in, then play fine.
+        return {"broken": None, "note": note, "facts": facts,
+                "unsure": f"it plays, but with errors at {len(damaged)} of {spots} spots tested "
+                          f"({', '.join(damaged[:5])}). Common in TV recordings; play it to be sure"}
     if damaged:
         text = f"some damage at {', '.join(damaged)}"
         note = f"{note}; {text}" if note else text

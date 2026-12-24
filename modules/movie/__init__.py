@@ -105,6 +105,15 @@ def add_arguments(action, parser):
         parser.add_argument("--ok", action="append", metavar="MOVIE",
                             help="mark a problem movie as fine: TMDB number or part of the title")
         parser.add_argument("--note", metavar="TEXT", help="with --ok: your own note")
+        parser.add_argument("--not-ok", action="append", metavar="MOVIE", help="take an OK back")
+        parser.add_argument("--forget", action="append", metavar="MOVIE",
+                            help="take a movie off the record: TMDB number or part of the title")
+        parser.add_argument("--tidy", action="store_true",
+                            help="only take movies off the record whose file moved to another movie or is "
+                                 "gone (quick; a normal check does this first)")
+        parser.add_argument("--yes", action="store_true",
+                            help="with --ok: don't ask when the credits disagree; with --tidy: "
+                                 "allow more than check_max_gone")
         parser.add_argument("--recheck", action="store_true",
                             help="check the problem movies again (not the good or OK'd ones)")
         parser.add_argument("--report", action="store_true", help="only rebuild the report")

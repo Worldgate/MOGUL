@@ -529,6 +529,18 @@ requirements-gpu.txt = that + easyocr (GPU boxes like Saturn, RTX 3090; protosta
   Radarr = stays, listed. Radarr errors are retried next run.
 - Tested 2026-12-23 with real broken video files, a fake Radarr and stubbed
   credits results. Not yet against a real Radarr.
+- 2026-12-24 (Mavrick moved files by hand and the record went stale): a normal
+  run (no `--path`) starts with **tidy**, `--tidy` does only that. An entry
+  whose file isn't where it was: same size in the library under the same
+  number = folder updated; under another number = refiled, entry removed (the
+  new one gets checked as new); Radarr has that exact file = kept; else gone,
+  removed. Nothing removed if a library root is empty, or as "gone" when
+  Radarr can't be asked or it's over `check_max_gone` (`--yes`).
+- `--forget`, `--not-ok`; `--ok` asks first when the credits point to another
+  movie (`--yes` skips it).
+- Errors at many spots while every spot still plays = **needs-check**, no
+  longer broken (false alarm on a TV recording, Call of the Wild 1972).
+  `--recheck` redoes old ones.
 
 ## Movie flags + Plex (`mogul.py movie flag`, `mogul.py plex update`)
 

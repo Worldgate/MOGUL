@@ -9,6 +9,11 @@ wrong movies, and have Radarr move them out of the way.
   mogul.py movie check --ok 50433   you looked at it and it's fine (TMDB number
                                     or part of the title): remembered, tag taken
                                     off, and Radarr puts it back if it was moved
+  mogul.py movie check --not-ok 50433   take an OK back
+  mogul.py movie check --forget 50433   take a movie off the record
+  mogul.py movie check --tidy       quick look for files that were moved to another
+                                    movie or are gone, and take those off the
+                                    record. A normal check does this first
   mogul.py movie check --report     just rebuild the report
 
 What each movie can come out as:
@@ -193,7 +198,7 @@ class Checker:
         if os.path.splitext(main)[1].lower() in playable.DISC_IMAGES:
             return {"result": "needs-check", "why": "disc image or DVD file, can't be checked",
                     "note": None, "facts": {}, "credits": None}
-        facts, notes, minutes = {}, [], 0
+        facts, notes, minutes, unsure = {}, [], 0, None
         for p in parts:
             t = playable.test(p, self.spots)
             name = f"{os.path.basename(p)}: " if len(parts) > 1 else ""
@@ -202,6 +207,8 @@ class Checker:
                         "facts": t["facts"], "credits": None}
             minutes += t["facts"].get("minutes") or 0
             facts = t["facts"]
+            if t.get("unsure"):
+                unsure = name + t["unsure"]
             if t["note"]:
                 notes.append(name + t["note"])
         if len(parts) > 1:
@@ -223,6 +230,10 @@ class Checker:
                   "match": {"id": match_id(m), "title": m.get("title"), "year": m.get("year")} if m else None}
         movie = self.tmdb.movie(tid) or {}
         result, why = judge(tid, credit, minutes, movie.get("runtime"), self.allowed)
+        if unsure and result in ("good", "needs-check"):
+            result, why = "needs-check", f"{unsure} ({why})"
+        elif unsure:
+            notes.append(unsure)
         return {"result": result, "why": why, "note": "; ".join(notes) or None,
                 "facts": facts, "credits": credit}
 
@@ -316,6 +327,92 @@ def wants_action(rec):
     return rec["result"] in PROBLEMS and not rec.get("ok") and not rec.get("radarr")
 
 
+# ----------------------------------------------------- files that moved or left
+
+def has_file(path, sizes, extensions):
+    """Is one of these exact sizes still in this movie folder?"""
+    exts = tuple("." + e.lower().lstrip(".") for e in extensions)
+    if os.path.isfile(path):
+        return os.path.getsize(path) in sizes
+    return any(n.lower().endswith(exts) and os.path.getsize(os.path.join(d, n)) in sizes
+               for d, _, names in os.walk(path) for n in names)
+
+
+def tidy(config, mcfg, record, folders, dry=False, yes=False):
+    """Take movies off the record when their file was moved to another movie
+    or is gone. Only looks at names and sizes, so it's quick."""
+    extensions = mcfg.get("extensions", ["mkv", "mp4", "avi"])
+    missing = [(k, r) for k, r in record.movies.items()
+               if not has_file(r["folder"], set(r["files"].values()), extensions)]
+    if not missing:
+        print("  tidy:    every movie on the record is where it was")
+        return 0
+    units, _ = find_units(folders, extensions)
+    empty = [f for f in folders if not any(root == f for _, _, root, _ in units)]
+    if empty:
+        print(f"  tidy:    skipped, there are no movies in {', '.join(empty)} (drive not connected?)")
+        return 0
+    by_size = {}
+    for t, _, _, path in units:
+        main, parts = movie_files(path, extensions)
+        for p in parts:
+            by_size.setdefault(os.path.getsize(p), []).append((t, path))
+
+    radarr, movies = None, {}
+    try:
+        from modules.radarr import client
+        radarr = client.connect(config)
+        movies = {m.get("tmdbId"): m for m in radarr.get("movie") or []}
+    except (SystemExit, Exception) as e:
+        radarr = None
+        print(f"  tidy:    can't ask Radarr ({str(e).splitlines()[0]})")
+
+    refiled, gone, kept = [], [], []
+    for k, r in missing:
+        tid, sizes = int(r["tmdb_id"]), set(r["files"].values())
+        places = [x for s in sizes for x in by_size.get(s, [])]
+        same = [p for t, p in places if t == tid]
+        if same:
+            if not dry:
+                r["folder"] = same[0]            # just moved within the library
+            continue
+        if places:
+            refiled.append((k, r, f"now filed as {os.path.basename(places[0][1])}"))
+            continue
+        if radarr is None:
+            kept.append((r, "not in the library, and Radarr can't be asked"))
+            continue
+        m = movies.get(tid)
+        if m and m.get("hasFile"):
+            size = (m.get("movieFile") or {}).get("size")
+            if size is None:
+                size = ((radarr.get(f"movie/{m['id']}") or {}).get("movieFile") or {}).get("size")
+            if size in sizes:
+                if not (r.get("radarr") or {}).get("moved_to"):
+                    kept.append((r, f"Radarr still says it's in {m.get('path')}. Moved it yourself? "
+                                    "Refresh it in Radarr, then --tidy again"))
+                continue
+        gone.append((k, r, "file is gone" + ("; still in Radarr without a file, delete it there "
+                                             "if you don't want it" if m and not m.get("hasFile") else "")))
+
+    limit = int(mcfg.get("check_max_gone", 25))
+    if len(gone) > limit and not yes:
+        print(f"  tidy:    {len(gone)} files are gone, more than check_max_gone ({limit}), so those were "
+              "left on the record.\n           If that's right: mogul.py movie check --tidy --yes")
+        gone = []
+    for k, r, why in refiled + gone:
+        print(f"  {'WOULD REMOVE' if dry else 'REMOVED'}  {r['title']}  [{r['tmdb_id']}]: {why}")
+        if not dry:
+            del record.movies[k]
+    for r, why in kept:
+        print(f"  KEPT     {r['title']}  [{r['tmdb_id']}]: {why}")
+    if not dry:
+        record.save()
+    n = len(refiled) + len(gone)
+    print(f"  tidy:    {n} {'would come' if dry else 'taken'} off the record")
+    return n
+
+
 # ---------------------------------------------------------------------- report
 
 def looks_like(r):
@@ -369,6 +466,58 @@ def write_report(config, record):
 
 # ------------------------------------------------------------------------- run
 
+def pick(texts, rows, where):
+    """The movies meant by --forget / --not-ok: a TMDB number or part of a title."""
+    chosen = []
+    for text in texts:
+        hits = [(k, r) for k, r in rows if str(r["tmdb_id"]) == text.strip()]
+        if not hits:
+            hits = [(k, r) for k, r in rows if fold(text) in fold(r["title"])]
+            if len(hits) != 1:
+                lines = "\n".join(f"  {r['tmdb_id']:>8}  {r['title']}  ({r['result']})" for _, r in hits[:20])
+                sys.exit(f"'{text}' fits {len(hits)} movies {where}; nothing was changed."
+                         + (f" Use the number:\n{lines}" if hits else ""))
+        chosen += [h for h in hits if h not in chosen]
+    return chosen
+
+
+def forget(args, config, record):
+    for k, r in pick(args.forget, list(record.movies.items()), "on the record"):
+        del record.movies[k]
+        print(f"FORGOTTEN  {r['title']}  [{r['tmdb_id']}]  (if its file is still there, the next run checks it again)")
+    record.save()
+    return summary(config, record)
+
+
+def not_ok(args, config, record):
+    rows = [(k, r) for k, r in record.movies.items() if r.get("ok")]
+    for _, r in pick(args.not_ok, rows, "marked OK"):
+        r["ok"] = None
+        print(f"NOT OK  {r['title']}  [{r['tmdb_id']}]: back to {r['result']}, {r['why']}")
+    record.save()
+    return summary(config, record)
+
+
+def sure_about(r, yes):
+    """Before an OK: ask first if the credits say it's a different movie."""
+    m = (r.get("credits") or {}).get("match") or {}
+    if yes or not m.get("id") or int(m["id"]) == int(r["tmdb_id"]):
+        return True
+    guess, score, names = looks_like(r)
+    print(f"{r['title']}  [{r['tmdb_id']}]\n    {r['why']}")
+    if guess:
+        print(f"    looks like: {guess}   score {score}\n    names found: {names}")
+    if (r.get("radarr") or {}).get("moved_to"):
+        print("    An OK also has Radarr move it back to the library.")
+    if not sys.stdin.isatty():
+        print("    Not marked OK. Add --yes if it really is the right movie.")
+        return False
+    try:
+        return input("Is the name on the folder really right? [y/N] ").strip().lower() in ("y", "yes")
+    except EOFError:
+        return False
+
+
 def mark_ok(args, config, mcfg, record):
     problems = [r for r in record.movies.values() if r["result"] in PROBLEMS and not r.get("ok")]
     chosen = []
@@ -379,7 +528,10 @@ def mark_ok(args, config, mcfg, record):
             lines = "\n".join(f"  {r['tmdb_id']:>8}  {r['title']}  ({r['result']})" for r in hits[:20])
             sys.exit(f"'{text}' fits {len(hits)} movies on the problem list; nothing was changed."
                      + (f" Use the number:\n{lines}" if hits else " See mogul_reports/movie-check.txt."))
-        chosen.append(hits[0])
+        if sure_about(hits[0], args.yes):
+            chosen.append(hits[0])
+        else:
+            print(f"SKIPPED  {hits[0]['title']}: left on the problem list")
     mover = Mover(config, mcfg) if any(r.get("radarr") for r in chosen) else None
     for r in chosen:
         text = "marked OK"
@@ -410,6 +562,14 @@ def run(args, config):
         return summary(config, record)
     if args.ok:
         return mark_ok(args, config, mcfg, record)
+    if args.forget:
+        return forget(args, config, record)
+    if args.not_ok:
+        return not_ok(args, config, record)
+    if args.tidy:
+        print("MOGUL movie check  (tidy: names and sizes only, no movie is opened)")
+        tidy(config, mcfg, record, library.roots(config, args.path), args.dry_run, args.yes)
+        return 0 if args.dry_run else summary(config, record)
 
     moving = args.move or args.dry_run
     print("MOGUL movie check  (" + ("DRY RUN: nothing is checked, tagged or moved" if args.dry_run
@@ -419,6 +579,8 @@ def run(args, config):
     folders = library.roots(config, args.path)
     for f in folders:
         print(f"  library: {f}")
+    if record.movies and not args.path:
+        tidy(config, mcfg, record, folders, args.dry_run)
     extensions = mcfg.get("extensions", ["mkv", "mp4", "avi"])
     units, unnamed = find_units(folders, extensions)
     try:
