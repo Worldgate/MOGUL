@@ -180,6 +180,7 @@ check_record = "mogul_userdata/movie/check.json"
 check_spots = 10             # how many spots to test in each movie
 check_length_minutes = 10    # length "off" = more than this AND more than 10% from TMDB's
 check_max_gone = 25          # more missing files than this at once = ask first (drive trouble?)
+check_ok_moves_back = false  # --ok only takes the tag off in Radarr; true = Radarr also moves the movie back
 check_max_moves = 100        # most movies moved per run, in case something goes wrong
 
 # --- Your own movie flags (mogul.py movie flag adult) ---

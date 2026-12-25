@@ -508,8 +508,11 @@ requirements-gpu.txt = that + easyocr (GPU boxes like Saturn, RTX 3090; protosta
   the local ones.
 - Plain run only looks. `--move` acts, also on earlier results. `--dry-run`
   = what --move would do, no new checks. `--ok NUMBER|TITLE [--note]` =
-  remembered for that file, tag off, Radarr puts it back at its exact old
-  path (`PUT movie/<id>?moveFiles=true`). `--limit`, `--recheck` (problems
+  remembered for that file, tag off in Radarr, file NOT moved (Mavrick
+  2026-12-25: he gathers problems in one folder and moves them back himself
+  in Radarr). `[movie] check_ok_moves_back = true` = Radarr puts it back at
+  its exact old path (`PUT movie/<id>?moveFiles=true`), only if it's still in
+  the folder MOGUL moved it to. `--limit`, `--recheck` (problems
   only), `--report`, `--path`.
 - Record `[movie] check_record` = `mogul_userdata/movie/check.json`, keyed
   `<tmdb>:<size>` + mtime (mtime ignored once after a Radarr move). Also

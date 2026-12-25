@@ -8,7 +8,9 @@ wrong movies, and have Radarr move them out of the way.
                                     found so far. Checks nothing new
   mogul.py movie check --ok 50433   you looked at it and it's fine (TMDB number
                                     or part of the title): remembered, tag taken
-                                    off, and Radarr puts it back if it was moved
+                                    off in Radarr. The file stays where it is
+                                    (check_ok_moves_back = true: Radarr also moves
+                                    it back)
   mogul.py movie check --not-ok 50433   take an OK back
   mogul.py movie check --forget 50433   take a movie off the record
   mogul.py movie check --tidy       quick look for files that were moved to another
@@ -257,6 +259,7 @@ class Mover:
             self.targets[result] = self.radarr.root_folder(folder)
         self.by_tmdb = {m.get("tmdbId"): m["id"] for m in self.radarr.get("movie") or []}
         self.limit = int(mcfg.get("check_max_moves", 100))
+        self.send_back = bool(mcfg.get("check_ok_moves_back", False))
         self.moves = 0
 
     def movie(self, tid):
@@ -300,7 +303,8 @@ class Mover:
         return "MOVED", f"to {target}"
 
     def put_back(self, rec):
-        """After an OK: take our tag off, and send it back where it was."""
+        """After an OK: take our tag off. The file stays where it is, unless
+        check_ok_moves_back is on: then Radarr sends it back where it was."""
         done = rec.get("radarr") or {}
         m = self.movie(rec["tmdb_id"]) if done else None
         if not m:
@@ -311,13 +315,15 @@ class Mover:
             "movieIds": [m["id"]], "tags": list(tags.values()), "applyTags": "remove"})
         words.append(f"tag '{done['tag']}' removed")
         path = m["path"].rstrip("/")
-        if done.get("was") and done.get("moved_to") and path.startswith(done["moved_to"] + "/"):
+        rec["date_may_differ"] = True      # it may still be moved by hand: same size = same file
+        if not self.send_back:
+            words.append(f"not moved, it's in {path}")
+        elif done.get("was") and done.get("moved_to") and path.startswith(done["moved_to"] + "/"):
             m = self.radarr.get(f"movie/{m['id']}")
             m["path"] = done["was"]
             m.pop("rootFolderPath", None)
             self.radarr.call("PUT", f"movie/{m['id']}", params={"moveFiles": "true"}, body=m)
             words.append(f"Radarr is moving it back to {done['was']}")
-            rec["date_may_differ"] = True
         rec["radarr"] = None
         return "marked OK, " + ", ".join(words)
 
@@ -498,7 +504,7 @@ def not_ok(args, config, record):
     return summary(config, record)
 
 
-def sure_about(r, yes):
+def sure_about(r, yes, send_back=False):
     """Before an OK: ask first if the credits say it's a different movie."""
     m = (r.get("credits") or {}).get("match") or {}
     if yes or not m.get("id") or int(m["id"]) == int(r["tmdb_id"]):
@@ -507,7 +513,7 @@ def sure_about(r, yes):
     print(f"{r['title']}  [{r['tmdb_id']}]\n    {r['why']}")
     if guess:
         print(f"    looks like: {guess}   score {score}\n    names found: {names}")
-    if (r.get("radarr") or {}).get("moved_to"):
+    if send_back and (r.get("radarr") or {}).get("moved_to"):
         print("    An OK also has Radarr move it back to the library.")
     if not sys.stdin.isatty():
         print("    Not marked OK. Add --yes if it really is the right movie.")
@@ -528,7 +534,7 @@ def mark_ok(args, config, mcfg, record):
             lines = "\n".join(f"  {r['tmdb_id']:>8}  {r['title']}  ({r['result']})" for r in hits[:20])
             sys.exit(f"'{text}' fits {len(hits)} movies on the problem list; nothing was changed."
                      + (f" Use the number:\n{lines}" if hits else " See mogul_reports/movie-check.txt."))
-        if sure_about(hits[0], args.yes):
+        if sure_about(hits[0], args.yes, mcfg.get("check_ok_moves_back", False)):
             chosen.append(hits[0])
         else:
             print(f"SKIPPED  {hits[0]['title']}: left on the problem list")
