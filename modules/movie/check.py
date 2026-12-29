@@ -25,7 +25,8 @@ wrong movies, and have Radarr move them out of the way.
 What each movie can come out as:
 
   good         the credits match the name                          stays
-  needs-check  not sure, but it plays and the length fits          stays, tagged
+  needs-check  not sure, but it plays and the length fits          tagged, and moved if
+                                                                   check_radarr_check is set
   broken       won't open, dead spots, or cut off early            moved
   wrong-movie  the credits say it's another movie, or look like    moved
                it (at least two names; check_wrong_score)
@@ -62,7 +63,8 @@ from .pull import find_units, fold
 
 SCHEMA = "mogul.movie.check"
 MOVED = {"broken": "check_radarr_broken", "wrong-movie": "check_radarr_wrong",
-         "review": "check_radarr_review"}
+         "review": "check_radarr_review", "needs-check": "check_radarr_check"}
+OPTIONAL = {"needs-check"}       # no folder set = only tagged, stays in the library
 PROBLEMS = ["broken", "wrong-movie", "review", "needs-check"]
 PART_RE = re.compile(r"\b(?:cd|disc|disk|part|pt)[ ._-]?(\d)\b", re.IGNORECASE)
 
@@ -283,6 +285,8 @@ class Mover:
         self.targets = {}
         for result, key in MOVED.items():
             folder = mcfg.get(key)
+            if not folder and result in OPTIONAL:
+                continue
             if not folder:
                 sys.exit(f"Set {key} under [movie] in mogul.local.toml: the Radarr root folder "
                          f"for '{result}' movies.")
@@ -331,6 +335,8 @@ class Mover:
                 "movieIds": [m["id"]], "tags": [self.radarr.tag_ids([old])[old]], "applyTags": "remove"})
         rec["radarr"] = {"tag": result, "when": store.now()}
         if not target or already:
+            if already:
+                rec["radarr"]["there"] = True     # in a problem folder, don't try again every run
             return "TAGGED", result
         rec["radarr"]["was"] = path
         self.radarr.call("PUT", "movie/editor", body={
@@ -424,12 +430,14 @@ class Mover:
         return "MOVING BACK", f"{path} -> {home}"
 
 
-def wants_action(rec):
+def wants_action(rec, targets):
     """A problem that hasn't been OK'd or dealt with yet, or that was only
-    tagged and has been sorted differently since."""
+    tagged and has been sorted differently since, or has a folder to go to now
+    (check_radarr_check was set later)."""
     done = rec.get("radarr") or {}
     return rec["result"] in PROBLEMS and not rec.get("ok") and (
-        not done or not done.get("moved_to") and done.get("tag") != rec["result"])
+        not done or not done.get("moved_to") and (
+            done.get("tag") != rec["result"] or rec["result"] in targets and not done.get("there")))
 
 
 # ----------------------------------------------------- files that moved or left
@@ -747,13 +755,16 @@ def run(args, config):
         imdb = {}
     units = [(t or imdb.get(i), p) for t, i, _, p in units]
     units = [(t, p) for t, p in units if t]
-    print(f"  movies:  {len(units)}   already in the record: {len(record.movies)}\n")
 
     checker, counts, checked, errors = None, Counter(), 0, 0
-    # for the time left: only movies that really need checking count, at the
-    # pace of the ones checked so far (this run, else earlier runs)
-    known = {r["tmdb_id"] for r in record.movies.values()}
+    # the bar and the time left only count movies that need checking, at the
+    # pace of the ones checked so far (this run, else earlier runs). Counted
+    # by movie, not GB: a check reads about the same few minutes of any movie
+    known = {r["tmdb_id"] for r in record.movies.values()
+             if not (args.recheck and r["result"] in PROBLEMS and not r.get("ok"))}
     to_check = sum(1 for t, _ in units if t not in known)
+    print(f"  movies:  {len(units):,}   left to check: {to_check:,}"
+          + (f"   this run: {min(to_check, args.limit):,}" if args.limit else "") + "\n")
     if args.limit:
         to_check = min(to_check, args.limit)
     past = [r["seconds"] for r in list(record.movies.values())[-200:] if r.get("seconds")]
@@ -766,9 +777,11 @@ def run(args, config):
         return f"~{fmt_duration(max(to_check - checked, 1) * pace)} left"
 
     try:
-        with Bar("checking", len(units)) as bar:
+        with Bar("checking", len(units) if args.dry_run else to_check) as bar:
             for n, (tid, path) in enumerate(units):
-                bar.done = n          # finished so far, not counting this one
+                bar.done = n if args.dry_run else checked    # finished so far, not counting this one
+                if tid in known and not args.dry_run:
+                    bar.now = f"(going past ones already checked, {n + 1:,} of {len(units):,})"
                 bar.step(0)
                 title = " ".join(library.ID_RE.sub("", os.path.basename(path)).split())
                 try:
@@ -788,6 +801,9 @@ def run(args, config):
                         if args.limit and checked >= args.limit:
                             counts["not checked yet"] += 1
                             continue
+                        if checked >= to_check or tid in known:   # a replaced copy: one more than expected
+                            to_check = min(to_check + 1, args.limit or to_check + 1)
+                            bar.total = to_check
                         checker = checker or Checker(args, config, mcfg)
                         bar.show(title, time_left())
                         started = time.time()
@@ -804,6 +820,7 @@ def run(args, config):
                         record.movies[f"{tid}:{st.st_size}"] = rec
                         checked += 1
                         spent += time.time() - started
+                        bar.done = checked
                         bar.show("", time_left() if checked < to_check else "")
                         counts[rec["result"]] += 1
                         if rec["result"] != "good":
@@ -819,7 +836,7 @@ def run(args, config):
                         break
                     continue
                 rec["folder"], rec["title"] = path, title
-                if mover and wants_action(rec):
+                if mover and wants_action(rec, mover.targets):
                     before = rec.get("radarr")
                     try:
                         word, detail = mover.act(rec)

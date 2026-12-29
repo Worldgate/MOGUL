@@ -175,6 +175,8 @@ pull_keep_folders = false
 #   check_radarr_broken = "/qnap/mogul-broken"    # won't play, dead spots, cut off
 #   check_radarr_wrong  = "/qnap/mogul-wrong"     # credits say or look like another movie
 #   check_radarr_review = "/qnap/mogul-review"    # not sure, and the length is off
+#   check_radarr_check  = "/qnap/mogul-check"     # not sure, but it plays and the length fits.
+#                                                 # Leave this one out = those stay put, only tagged
 # Results. Private (not on GitHub): back it up.
 check_record = "mogul_userdata/movie/check.json"
 check_spots = 10             # how many spots to test in each movie

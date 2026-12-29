@@ -506,6 +506,12 @@ requirements-gpu.txt = that + easyocr (GPU boxes like Saturn, RTX 3090; protosta
   `/qnap/mogul-broken`, `-wrong`, `-review`; the mogul- prefix so he never
   reuses them by accident). Paths are Radarr's (Docker), MOGUL never needs
   the local ones.
+- **needs-check can move too** (Mavrick 2026-12-29, replaces "stays"): with
+  `check_radarr_check` set (his: `/qnap/mogul-check`) those go there like the
+  others, also ones only tagged by earlier runs. Not set = only tagged. Why:
+  he wants long unattended passes, stopping only to reimport fixed movies.
+  `check_max_moves` (100) still caps each run; raise it in mogul.local.toml.
+  Tested on a fake Radarr.
 - Unsure (weak/identified, 2+ names) but the credits point to another movie
   than the folder's = **wrong-movie**, whatever the length says; same for
   "confirmed" with another number (was review). Mavrick 2026-12-28, after
@@ -530,6 +536,9 @@ requirements-gpu.txt = that + easyocr (GPU boxes like Saturn, RTX 3090; protosta
   `check_max_moves` applies. Tested on a fake Radarr, not a real one.
 - `--limit`, `--recheck` (problems
   only), `--report`, `--path`.
+- Progress bar (Mavrick 2026-12-29): counts only movies left to check, not
+  the whole library. Time left goes by movies, not GB: a check reads 10 short
+  spots and the credits, so file size says little about how long it takes.
 - Record `[movie] check_record` = `mogul_userdata/movie/check.json`, keyed
   `<tmdb>:<size>` + mtime (mtime ignored once after a Radarr move). Also
   keeps length, codecs, resolution, audio/subtitle languages. Credits
