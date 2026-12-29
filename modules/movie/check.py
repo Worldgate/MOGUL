@@ -27,7 +27,8 @@ What each movie can come out as:
   good         the credits match the name                          stays
   needs-check  not sure, but it plays and the length fits          stays, tagged
   broken       won't open, dead spots, or cut off early            moved
-  wrong-movie  the credits clearly say it's another movie          moved
+  wrong-movie  the credits say it's another movie, or look like    moved
+               it (at least two names; check_wrong_score)
   review       not sure and the length is off, or something odd    moved
 
 Each file is checked once. It's recognized by TMDB number, size and modified
@@ -166,6 +167,30 @@ def judge(tid, credit, minutes, runtime, allowed):
                                            else "TMDB has no length to compare")
 
 
+def sort_guess(rec, min_score):
+    """Not sure, but the credits point to a different movie = wrong-movie
+    (Mavrick, 2026-12-28). Works from the saved result, so older ones are
+    sorted too without reading the file again, and go back if check_wrong_score
+    is raised. True if the result changed."""
+    if rec.get("ok"):
+        return False
+    c = rec.get("credits") or {}
+    m = c.get("match") or {}
+    other = m.get("id") and int(m["id"]) != int(rec["tmdb_id"]) and (
+        c.get("status") == "confirmed" or
+        c.get("status") in ("weak", "identified") and (c.get("score") or 0) >= min_score)
+    if other and rec["result"] in ("needs-check", "review"):
+        rec["before_guess"] = [rec["result"], rec["why"]]
+        rec["result"] = "wrong-movie"
+        if c["status"] != "confirmed":      # that one already names the movie
+            rec["why"] = f"looks like {m.get('title')} ({m.get('year')}) {{tmdb-{m['id']}}}; {rec['why']}"
+        return True
+    if not other and rec.get("before_guess") and rec["result"] == "wrong-movie":
+        rec["result"], rec["why"] = rec.pop("before_guess")
+        return True
+    return False
+
+
 def match_id(m):
     return m.get("id") or m.get("tmdb_id") if m else None
 
@@ -300,6 +325,10 @@ class Mover:
         tag = self.radarr.tag_ids([result])[result]
         body = {"movieIds": [m["id"]], "tags": [tag], "applyTags": "add"}
         self.radarr.call("PUT", "movie/editor", body=body)
+        old = (rec.get("radarr") or {}).get("tag")
+        if old and old != result:            # sorted differently since it was tagged
+            self.radarr.call("PUT", "movie/editor", body={
+                "movieIds": [m["id"]], "tags": [self.radarr.tag_ids([old])[old]], "applyTags": "remove"})
         rec["radarr"] = {"tag": result, "when": store.now()}
         if not target or already:
             return "TAGGED", result
@@ -396,8 +425,11 @@ class Mover:
 
 
 def wants_action(rec):
-    """A problem that hasn't been OK'd or dealt with yet."""
-    return rec["result"] in PROBLEMS and not rec.get("ok") and not rec.get("radarr")
+    """A problem that hasn't been OK'd or dealt with yet, or that was only
+    tagged and has been sorted differently since."""
+    done = rec.get("radarr") or {}
+    return rec["result"] in PROBLEMS and not rec.get("ok") and (
+        not done or not done.get("moved_to") and done.get("tag") != rec["result"])
 
 
 # ----------------------------------------------------- files that moved or left
@@ -674,6 +706,14 @@ def run(args, config):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             sys.exit("Another movie check is running. Wait for it, or stop it first.")
+    min_score = float(mcfg.get("check_wrong_score", 0))
+    resorted = [r for r in record.movies.values() if sort_guess(r, min_score)]
+    if resorted:
+        n = sum(r["result"] == "wrong-movie" for r in resorted)
+        print(f"Re-sorted from what the credits said before: {n} now wrong-movie"
+              + (f", {len(resorted) - n} back to what they were" if n < len(resorted) else ""))
+        if not args.report and not args.dry_run:
+            record.save()
     if args.report:
         return summary(config, record)
     if args.ok:
@@ -757,6 +797,7 @@ def run(args, config):
                                "files": {os.path.basename(p): os.path.getsize(p) for p in parts},
                                **found, "checked": store.now(),
                                "seconds": round(time.time() - started, 1), "ok": None, "radarr": None}
+                        sort_guess(rec, min_score)
                         for k, old in list(record.movies.items()):   # this file replaced that one
                             if old["tmdb_id"] == tid and old["folder"] == path:
                                 del record.movies[k]
@@ -779,10 +820,11 @@ def run(args, config):
                     continue
                 rec["folder"], rec["title"] = path, title
                 if mover and wants_action(rec):
+                    before = rec.get("radarr")
                     try:
                         word, detail = mover.act(rec)
                     except (mover.error, SystemExit) as e:   # try again next run
-                        rec["radarr"] = None
+                        rec["radarr"] = before
                         word, detail = "RADARR ERROR", str(e)[:200]
                     left = None if word in ("TAGGED", "MOVED") else f"{word.lower()}: {detail}"
                     news = left is None or left != rec.get("left") or args.dry_run

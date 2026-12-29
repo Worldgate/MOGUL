@@ -173,12 +173,14 @@ pull_keep_folders = false
 # --move, Radarr moves the problems into these Radarr root folders. Set them
 # in mogul.local.toml, the way RADARR sees them:
 #   check_radarr_broken = "/qnap/mogul-broken"    # won't play, dead spots, cut off
-#   check_radarr_wrong  = "/qnap/mogul-wrong"     # credits say it's another movie
+#   check_radarr_wrong  = "/qnap/mogul-wrong"     # credits say or look like another movie
 #   check_radarr_review = "/qnap/mogul-review"    # not sure, and the length is off
 # Results. Private (not on GitHub): back it up.
 check_record = "mogul_userdata/movie/check.json"
 check_spots = 10             # how many spots to test in each movie
 check_length_minutes = 10    # length "off" = more than this AND more than 10% from TMDB's
+check_wrong_score = 0        # unsure, but the credits look like another movie = wrong-movie if they score
+                             # at least this (0 to 1). 0 = always; raise it if good movies land there
 check_max_gone = 25          # more missing files than this at once = ask first (drive trouble?)
 check_ok_moves_back = false  # --ok only takes the tag off in Radarr; true = Radarr also moves the movie back (same as always adding --move-back)
 check_max_moves = 100        # most movies moved per run, in case something goes wrong

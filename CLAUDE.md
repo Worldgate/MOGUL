@@ -506,6 +506,13 @@ requirements-gpu.txt = that + easyocr (GPU boxes like Saturn, RTX 3090; protosta
   `/qnap/mogul-broken`, `-wrong`, `-review`; the mogul- prefix so he never
   reuses them by accident). Paths are Radarr's (Docker), MOGUL never needs
   the local ones.
+- Unsure (weak/identified, 2+ names) but the credits point to another movie
+  than the folder's = **wrong-movie**, whatever the length says; same for
+  "confirmed" with another number (was review). Mavrick 2026-12-28, after
+  Gone (2011) was really the Aeryn Gillern documentary, with the same length.
+  `check_wrong_score` (0 = always) limits it by score. `sort_guess()` re-sorts
+  saved results at the start of every run, no files read; entries only tagged
+  before get the new tag and are moved by `--move`, already moved ones stay.
 - Plain run only looks. `--move` acts, also on earlier results. `--dry-run`
   = what --move would do, no new checks. `--ok NUMBER|TITLE [--note]` =
   remembered for that file, tag off in Radarr, file NOT moved (Mavrick
