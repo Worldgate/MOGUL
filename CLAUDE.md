@@ -511,8 +511,17 @@ requirements-gpu.txt = that + easyocr (GPU boxes like Saturn, RTX 3090; protosta
   remembered for that file, tag off in Radarr, file NOT moved (Mavrick
   2026-12-25: he gathers problems in one folder and moves them back himself
   in Radarr). `[movie] check_ok_moves_back = true` = Radarr puts it back at
-  its exact old path (`PUT movie/<id>?moveFiles=true`), only if it's still in
-  the folder MOGUL moved it to. `--limit`, `--recheck` (problems
+  its exact old path (`PUT movie/<id>?moveFiles=true`), as if --move-back were
+  always added.
+- `--move-back [MOVIE...]` (Mavrick 2026-12-28): Radarr moves OK'd movies back
+  where they came from, from whatever folder they're in now; no name = every
+  OK'd one outside the library. `--dry-run`; `--ok N --move-back` = both.
+  `--ok` keeps the old path in the entry's `home`; older OKs didn't, so it's
+  worked out from `folder` (same decade folder among Radarr's root folders).
+  Left alone: already in a library root (root path contains the `[movie]
+  library` folder's name), something already at home, no file in Radarr;
+  `check_max_moves` applies. Tested on a fake Radarr, not a real one.
+- `--limit`, `--recheck` (problems
   only), `--report`, `--path`.
 - Record `[movie] check_record` = `mogul_userdata/movie/check.json`, keyed
   `<tmdb>:<size>` + mtime (mtime ignored once after a Radarr move). Also

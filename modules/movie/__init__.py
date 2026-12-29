@@ -98,12 +98,17 @@ def add_arguments(action, parser):
         parser.add_argument("--move", action="store_true",
                             help="have Radarr tag the problems and move them out, as it goes")
         parser.add_argument("--dry-run", action="store_true",
-                            help="show what --move would do with the results so far; checks nothing new")
+                            help="show what --move (or --move-back) would do with the results so far; "
+                                 "checks nothing new")
         parser.add_argument("--limit", type=int, metavar="N", help="check at most N new movies this run")
         parser.add_argument("--path", action="append", metavar="FOLDER",
                             help="check this folder instead of [movie] library (repeatable)")
         parser.add_argument("--ok", action="append", metavar="MOVIE",
                             help="mark a problem movie as fine: TMDB number or part of the title")
+        parser.add_argument("--move-back", nargs="*", metavar="MOVIE",
+                            help="have Radarr move OK'd movies back where they came from: all that are "
+                                 "outside the library, or only these (TMDB number or part of the title). "
+                                 "With --ok: the ones being marked. --dry-run shows it first")
         parser.add_argument("--note", metavar="TEXT", help="with --ok: your own note")
         parser.add_argument("--not-ok", action="append", metavar="MOVIE", help="take an OK back")
         parser.add_argument("--forget", action="append", metavar="MOVIE",

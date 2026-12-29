@@ -11,6 +11,10 @@ wrong movies, and have Radarr move them out of the way.
                                     off in Radarr. The file stays where it is
                                     (check_ok_moves_back = true: Radarr also moves
                                     it back)
+  mogul.py movie check --move-back  Radarr moves every OK'd movie that's outside the
+                                    library back to where it came from. Add numbers
+                                    or titles for only those; --dry-run shows it first
+  mogul.py movie check --ok 50433 --move-back   both at once
   mogul.py movie check --not-ok 50433   take an OK back
   mogul.py movie check --forget 50433   take a movie off the record
   mogul.py movie check --tidy       quick look for files that were moved to another
@@ -37,7 +41,8 @@ size). Movies Radarr doesn't have stay put and are listed in the report.
 Nothing is ever deleted, renamed or downloaded.
 
 Replaced a bad movie with a good copy? Let Radarr put the new file in the same
-place, then --ok it: Radarr moves it home, and the new copy gets checked.
+place, then --ok it with --move-back: Radarr moves it home, and the new copy
+gets checked.
 """
 
 import csv
@@ -257,9 +262,13 @@ class Mover:
                 sys.exit(f"Set {key} under [movie] in mogul.local.toml: the Radarr root folder "
                          f"for '{result}' movies.")
             self.targets[result] = self.radarr.root_folder(folder)
-        self.by_tmdb = {m.get("tmdbId"): m["id"] for m in self.radarr.get("movie") or []}
+        self.everything = self.radarr.get("movie") or []
+        self.by_tmdb = {m.get("tmdbId"): m["id"] for m in self.everything}
+        self.roots = [r.get("path", "").rstrip("/") for r in self.radarr.get("rootfolder") or []]
+        lib = mcfg.get("library") or []
+        self.library_names = {os.path.basename(config.resolve(f)) for f in ([lib] if isinstance(lib, str) else lib)}
         self.limit = int(mcfg.get("check_max_moves", 100))
-        self.send_back = bool(mcfg.get("check_ok_moves_back", False))
+        self.send_back = False
         self.moves = 0
 
     def movie(self, tid):
@@ -303,8 +312,8 @@ class Mover:
         return "MOVED", f"to {target}"
 
     def put_back(self, rec):
-        """After an OK: take our tag off. The file stays where it is, unless
-        check_ok_moves_back is on: then Radarr sends it back where it was."""
+        """After an OK: take our tag off, and remember where the movie came
+        from so --move-back can send it home later. Doesn't move it."""
         done = rec.get("radarr") or {}
         m = self.movie(rec["tmdb_id"]) if done else None
         if not m:
@@ -316,16 +325,74 @@ class Mover:
         words.append(f"tag '{done['tag']}' removed")
         path = m["path"].rstrip("/")
         rec["date_may_differ"] = True      # it may still be moved by hand: same size = same file
+        if done.get("was") and (not rec.get("home") or self.in_library(done["was"])):
+            rec["home"] = done["was"]
         if not self.send_back:
             words.append(f"not moved, it's in {path}")
-        elif done.get("was") and done.get("moved_to") and path.startswith(done["moved_to"] + "/"):
-            m = self.radarr.get(f"movie/{m['id']}")
-            m["path"] = done["was"]
-            m.pop("rootFolderPath", None)
-            self.radarr.call("PUT", f"movie/{m['id']}", params={"moveFiles": "true"}, body=m)
-            words.append(f"Radarr is moving it back to {done['was']}")
         rec["radarr"] = None
         return "marked OK, " + ", ".join(words)
+
+    def in_library(self, path):
+        """Is this Radarr path in one of the library's root folders?"""
+        root = os.path.dirname(path.rstrip("/"))
+        return root not in self.targets.values() and bool(self.library_names & set(root.split("/")))
+
+    def home(self, rec):
+        """Where a movie belongs, as Radarr's path. Movies OK'd before this was
+        remembered: worked out from the library folder it was checked in."""
+        known = rec.get("home") or (rec.get("radarr") or {}).get("was")
+        if known:
+            return known
+        folder = rec["folder"].rstrip("/")
+        if folder.endswith(tuple(rec["files"])):       # a loose file, no folder of its own
+            return None
+        parent = os.path.dirname(folder).split("/")
+        best, score = [], 0
+        for root in self.roots:
+            if root in self.targets.values():
+                continue
+            n = 0
+            for a, b in zip(reversed(root.split("/")), reversed(parent)):
+                if a != b or not a:
+                    break
+                n += 1
+            if n and n >= score:
+                best, score = ([root] if n > score else best + [root]), n
+        return f"{best[0]}/{os.path.basename(folder)}" if len(best) == 1 else None
+
+    def send_home(self, rec, extensions):
+        """Have Radarr move an OK'd movie back. Returns (word, detail)."""
+        m = self.movie(rec["tmdb_id"])
+        if not m:
+            return "NOT IN RADARR", "Radarr can't move it"
+        path, home = m["path"].rstrip("/"), self.home(rec)
+        if path == home:
+            return "ALREADY HOME", path
+        if self.in_library(path):
+            return "LEFT ALONE", f"it's already in the library, in {path}"
+        if not m.get("hasFile"):
+            return "SKIPPED", "Radarr doesn't have a file for this movie"
+        if not home:
+            return "SKIPPED", f"can't tell where it came from; move it in Radarr (it's in {path})"
+        if os.path.dirname(home) not in self.roots:
+            return "SKIPPED", f"{os.path.dirname(home)} isn't a root folder in Radarr any more"
+        taken = any((x.get("path") or "").rstrip("/") == home and x["id"] != m["id"] for x in self.everything)
+        # the same folder as seen from this machine: a video there means another copy
+        if not taken and rec["folder"].rstrip("/").split("/")[-2:] == home.split("/")[-2:]:
+            taken = os.path.isdir(rec["folder"]) and movie_files(rec["folder"], extensions)[0]
+        if taken:
+            return "SKIPPED", f"there's already a movie in {home}"
+        if self.moves >= self.limit:
+            return "LEFT", f"already moved {self.limit} this run (check_max_moves); run it again for more"
+        self.moves += 1
+        if self.dry:
+            return "WOULD MOVE", f"{path} -> {home}"
+        m["path"] = home
+        m.pop("rootFolderPath", None)
+        self.radarr.call("PUT", f"movie/{m['id']}", params={"moveFiles": "true"}, body=m)
+        rec["home"] = home
+        rec["date_may_differ"] = True
+        return "MOVING BACK", f"{path} -> {home}"
 
 
 def wants_action(rec):
@@ -394,7 +461,10 @@ def tidy(config, mcfg, record, folders, dry=False, yes=False):
             if size is None:
                 size = ((radarr.get(f"movie/{m['id']}") or {}).get("movieFile") or {}).get("size")
             if size in sizes:
-                if not (r.get("radarr") or {}).get("moved_to"):
+                if r.get("ok"):
+                    kept.append((r, f"OK'd, but Radarr has it in {m.get('path')}. --move-back sends it home "
+                                    "(moved it yourself? Refresh it in Radarr)"))
+                elif not (r.get("radarr") or {}).get("moved_to"):
                     kept.append((r, f"Radarr still says it's in {m.get('path')}. Moved it yourself? "
                                     "Refresh it in Radarr, then --tidy again"))
                 continue
@@ -524,7 +594,38 @@ def sure_about(r, yes, send_back=False):
         return False
 
 
+def move_back(args, config, mcfg, record):
+    """--move-back: OK'd movies outside the library go back where they came from."""
+    rows = [(k, r) for k, r in record.movies.items() if r.get("ok")]
+    chosen = pick(args.move_back, rows, "marked OK") if args.move_back else rows
+    if not chosen:
+        print("No movie is marked OK, so there's nothing to move back.")
+        return 0
+    mover = Mover(config, mcfg, args.dry_run)
+    extensions = mcfg.get("extensions", ["mkv", "mp4", "avi"])
+    counts = Counter()
+    for _, r in chosen:
+        try:
+            word, detail = mover.send_home(r, extensions)
+        except mover.error as e:
+            word, detail = "RADARR ERROR", str(e)[:200]
+        counts[word.lower()] += 1
+        if word == "MOVING BACK":
+            record.save()
+        if word != "ALREADY HOME" or args.move_back:
+            print(f"{word:<13} {r['title']}  [{r['tmdb_id']}]  {detail}")
+    print("\nMove back: " + ", ".join(f"{v} {k}" for k, v in counts.items()))
+    if counts["moving back"]:
+        print("Radarr moves them in the background. Let it finish before the next movie check.")
+    return 0
+
+
 def mark_ok(args, config, mcfg, record):
+    back = args.move_back is not None or bool(mcfg.get("check_ok_moves_back", False))
+    if args.move_back:
+        sys.exit("With --ok, use --move-back without a name: it moves the ones you're marking OK.")
+    if args.dry_run:
+        sys.exit("--ok has no dry run, so nothing was done.")
     problems = [r for r in record.movies.values() if r["result"] in PROBLEMS and not r.get("ok")]
     chosen = []
     for text in args.ok:
@@ -534,11 +635,13 @@ def mark_ok(args, config, mcfg, record):
             lines = "\n".join(f"  {r['tmdb_id']:>8}  {r['title']}  ({r['result']})" for r in hits[:20])
             sys.exit(f"'{text}' fits {len(hits)} movies on the problem list; nothing was changed."
                      + (f" Use the number:\n{lines}" if hits else " See mogul_reports/movie-check.txt."))
-        if sure_about(hits[0], args.yes, mcfg.get("check_ok_moves_back", False)):
+        if sure_about(hits[0], args.yes, back):
             chosen.append(hits[0])
         else:
             print(f"SKIPPED  {hits[0]['title']}: left on the problem list")
-    mover = Mover(config, mcfg) if any(r.get("radarr") for r in chosen) else None
+    mover = Mover(config, mcfg) if chosen and (back or any(r.get("radarr") for r in chosen)) else None
+    if mover:
+        mover.send_back = back
     for r in chosen:
         text = "marked OK"
         if mover:
@@ -550,6 +653,13 @@ def mark_ok(args, config, mcfg, record):
         r["ok"] = {"date": store.now(), "note": args.note}
         record.save()
         print(f"OK  {r['title']}: {text}")
+        if back:
+            try:
+                word, detail = mover.send_home(r, mcfg.get("extensions", ["mkv", "mp4", "avi"]))
+            except mover.error as e:
+                word, detail = "RADARR ERROR", f"{str(e)[:200]}  (it's marked OK; try --move-back again)"
+            record.save()
+            print(f"    {word}  {detail}")
     write_report(config, record)
     return 0
 
@@ -568,6 +678,8 @@ def run(args, config):
         return summary(config, record)
     if args.ok:
         return mark_ok(args, config, mcfg, record)
+    if args.move_back is not None:
+        return move_back(args, config, mcfg, record)
     if args.forget:
         return forget(args, config, record)
     if args.not_ok:
