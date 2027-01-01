@@ -534,6 +534,23 @@ requirements-gpu.txt = that + easyocr (GPU boxes like Saturn, RTX 3090; protosta
   Left alone: already in a library root (root path contains the `[movie]
   library` folder's name), something already at home, no file in Radarr;
   `check_max_moves` applies. Tested on a fake Radarr, not a real one.
+- **Import folder** (Mavrick 2027-01-01): new movies wait in `check_import`
+  (his: `/media/Movies/mogul-import`) = `check_radarr_import`
+  (`/qnap/mogul-import`) and only reach the library once good. A normal run
+  covers import, then `library`. With `--move`, good or OK'd ones there:
+  Radarr moves them to `<library>/<decade>`, picked from Radarr's own root
+  folders named YYYY-YYYY by the year in the folder name (else Radarr's
+  year); problems go to the mogul- folders as before. Radarr must have the
+  movie. Left alone and listed: not in Radarr, no year/decade folder, a copy
+  already in the library, Radarr's file is another one. The two import paths
+  also give the Docker/local translation (`Places`; `check_radarr_library`
+  if the library can't be worked out). Good moves have their own cap,
+  `check_max_good_moves` (0 = none), and `--limit N` caps them too.
+  `--move-back` sends OK'd ones that came from import to the decade folder.
+  Entries keep `at` = where the file was sent until it's seen there. Tested
+  on a fake Radarr that really moves folders, not a real one.
+- Next (Mavrick, same day): a monitor/timer that notices new movies in the
+  import folder by itself; must wait until a file stops growing.
 - `--limit`, `--recheck` (problems
   only), `--report`, `--path`.
 - Progress bar (Mavrick 2026-12-29): counts only movies left to check, not

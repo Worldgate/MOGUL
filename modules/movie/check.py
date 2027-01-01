@@ -4,6 +4,8 @@ wrong movies, and have Radarr move them out of the way.
   mogul.py movie check              check new and changed movies. Moves nothing
   mogul.py movie check --move       the same, and Radarr tags/moves the problems
                                     as it goes (also ones found by earlier runs)
+                                    and moves good ones from the import folder
+                                    (check_import) to their decade folder
   mogul.py movie check --dry-run    show what --move would do with what's been
                                     found so far. Checks nothing new
   mogul.py movie check --ok 50433   you looked at it and it's fine (TMDB number
@@ -67,6 +69,62 @@ MOVED = {"broken": "check_radarr_broken", "wrong-movie": "check_radarr_wrong",
 OPTIONAL = {"needs-check"}       # no folder set = only tagged, stays in the library
 PROBLEMS = ["broken", "wrong-movie", "review", "needs-check"]
 PART_RE = re.compile(r"\b(?:cd|disc|disk|part|pt)[ ._-]?(\d)\b", re.IGNORECASE)
+
+
+DECADE_RE = re.compile(r"^(\d{4})-(\d{4})$")
+YEAR_RE = re.compile(r"\((\d{4})\)")
+
+
+# --------------------------------------------------------------- import folder
+
+class Places:
+    """The import folder (new movies wait there until they're checked), and
+    what a folder is called on this machine and in Radarr (Docker)."""
+
+    def __init__(self, config, mcfg):
+        here, there = mcfg.get("check_import"), mcfg.get("check_radarr_import")
+        self.local = self.radarr = self.library = None
+        self.pairs = []                       # (Radarr's name, this machine's name)
+        if not here and not there:
+            return
+        if not here or not there:
+            sys.exit("Set both check_import (the import folder on this machine) and check_radarr_import "
+                     "(the same folder as Radarr sees it) under [movie] in mogul.local.toml, or neither.")
+        self.local, self.radarr = str(config.resolve(here)).rstrip("/"), there.rstrip("/")
+        a, b = self.radarr.split("/"), self.local.split("/")
+        while len(a) > 1 and len(b) > 1 and a[-1] == b[-1]:      # /qnap/x = /media/Movies/x
+            a, b = a[:-1], b[:-1]
+        self.pairs = [("/".join(a), "/".join(b))]
+        lib = mcfg.get("library") or []
+        libs = [str(config.resolve(f)).rstrip("/") for f in ([lib] if isinstance(lib, str) else lib)]
+        self.library = (mcfg.get("check_radarr_library") or "").rstrip("/") or \
+            next((r for r in map(self.to_radarr, libs) if r), None)
+        if not self.library:
+            sys.exit("Can't tell what the library folder is called in Radarr. Set check_radarr_library under "
+                     '[movie] in mogul.local.toml, e.g. check_radarr_library = "/qnap/movies-library".')
+        if mcfg.get("check_radarr_library") and len(libs) == 1:
+            self.pairs.insert(0, (self.library, libs[0]))
+        if any(self.local == f or self.local.startswith(f + "/") or f.startswith(self.local + "/") for f in libs):
+            sys.exit("check_import can't be the library folder, or inside it, or around it.")
+
+    def to_radarr(self, path):
+        return next((r + path[len(l):] for r, l in self.pairs if path == l or path.startswith(l + "/")), None)
+
+    def to_local(self, path):
+        return next((l + path[len(r):] for r, l in self.pairs if path == r or path.startswith(r + "/")), None)
+
+    def waiting(self, path):
+        """Is this local path in the import folder?"""
+        return bool(self.local) and path.startswith(self.local + "/")
+
+    def folders(self, config, args):
+        """What to go through: import folder first, then the library."""
+        found = library.roots(config, args.path)
+        if self.local and not args.path:
+            if not os.path.isdir(self.local):
+                sys.exit(f"Import folder not found (drive not connected?): {self.local}")
+            found.insert(0, self.local)
+        return found
 
 
 # ------------------------------------------------------------------ the record
@@ -277,7 +335,7 @@ class Checker:
 class Mover:
     """Tags and moves problem movies through Radarr."""
 
-    def __init__(self, config, mcfg, dry_run=False):
+    def __init__(self, config, mcfg, dry_run=False, limit=None):
         from modules.radarr import client
         self.error = client.RadarrError
         self.radarr = client.connect(config)
@@ -299,10 +357,67 @@ class Mover:
         self.limit = int(mcfg.get("check_max_moves", 100))
         self.send_back = False
         self.moves = 0
+        self.places = Places(config, mcfg)
+        self.decades, self.in_lib, self.sorted = [], {}, 0
+        self.sort_limit = limit or int(mcfg.get("check_max_good_moves", 0))
+        if self.places.local:
+            self.radarr.root_folder(self.places.radarr)
+            for root in self.roots:
+                m = DECADE_RE.match(os.path.basename(root))
+                if m and os.path.dirname(root) == self.places.library:
+                    self.decades.append((int(m.group(1)), int(m.group(2)), root))
+            if not self.decades:
+                sys.exit(f"Radarr has no decade root folders like {self.places.library}/1990-1999.\n"
+                         f"Radarr's root folders: {', '.join(self.roots) or '(none)'}")
 
     def movie(self, tid):
         rid = self.by_tmdb.get(int(tid))
         return self.radarr.get(f"movie/{rid}") if rid else None
+
+    def decade(self, folder, year=None):
+        """Radarr's decade folder for a movie folder name, or None."""
+        years = YEAR_RE.findall(os.path.basename(folder))
+        year = int(years[-1]) if years else year
+        return next((root for a, b, root in self.decades if year and a <= year <= b), None)
+
+    def sort_good(self, rec, extensions):
+        """A good movie in the import folder: have Radarr move it to its
+        decade folder. Returns (word, detail); SENT = nothing left to do."""
+        m = self.movie(rec["tmdb_id"])
+        if not m:
+            return "NOT IN RADARR", "good, but Radarr can't move it: import it in Radarr first"
+        path = m["path"].rstrip("/")
+        if os.path.dirname(path) != self.places.radarr:
+            if rec.get("sorted") == path:
+                return "SENT", "Radarr is still moving it"
+            return "SKIPPED", f"good, but Radarr has this movie in {path}"
+        have = m.get("movieFile") or {}
+        name = os.path.basename((have.get("relativePath") or "").replace("\\", "/"))
+        if not m.get("hasFile") or not have:
+            return "SKIPPED", "good, but Radarr doesn't have a file for this movie"
+        if name not in rec["files"] or have.get("size") != rec["files"][name]:
+            return "SKIPPED", f"good, but Radarr's file is a different one ({name})"
+        root = self.decade(path, m.get("year"))
+        if not root:
+            return "SKIPPED", "good, but there's no year in the name, or Radarr has no folder for that decade"
+        new = f"{root}/{os.path.basename(path)}"
+        here = self.places.to_local(new)
+        other = self.in_lib.get(int(rec["tmdb_id"]))
+        if not other and here and os.path.isdir(here) and movie_files(here, extensions)[0]:
+            other = here
+        if other:
+            return "SKIPPED", f"good, but there's already a copy in {other}"
+        if self.sort_limit and self.sorted >= self.sort_limit:
+            return "LEFT", "enough good ones moved this run (--limit or check_max_good_moves)"
+        self.sorted += 1
+        if self.dry:
+            return "WOULD SORT", f"to {root}"
+        self.radarr.call("PUT", "movie/editor", body={
+            "movieIds": [m["id"]], "rootFolderPath": root, "moveFiles": True})
+        rec["sorted"] = new
+        rec["at"] = here or new
+        rec["date_may_differ"] = True
+        return "SORTED", f"to {root}"
 
     def act(self, rec):
         """Tag, and move if its result says so. Returns (word, detail)."""
@@ -342,6 +457,7 @@ class Mover:
         self.radarr.call("PUT", "movie/editor", body={
             "movieIds": [m["id"]], "rootFolderPath": target, "moveFiles": True})
         rec["radarr"]["moved_to"] = target
+        rec["at"] = self.places.to_local(f"{target}/{os.path.basename(path)}") or f"{target}/{os.path.basename(path)}"
         rec["date_may_differ"] = True
         self.moves += 1
         return "MOVED", f"to {target}"
@@ -373,7 +489,16 @@ class Mover:
         return root not in self.targets.values() and bool(self.library_names & set(root.split("/")))
 
     def home(self, rec):
-        """Where a movie belongs, as Radarr's path. Movies OK'd before this was
+        """Where a movie belongs, as Radarr's path. One that came from the
+        import folder belongs in its decade folder."""
+        place = self.came_from(rec)
+        if place and self.places.radarr and os.path.dirname(place) == self.places.radarr:
+            root = self.decade(place)
+            return f"{root}/{os.path.basename(place)}" if root else None
+        return place
+
+    def came_from(self, rec):
+        """Where a movie was before it was moved, as Radarr's path. Movies OK'd before this was
         remembered: worked out from the library folder it was checked in."""
         known = rec.get("home") or (rec.get("radarr") or {}).get("was")
         if known:
@@ -415,6 +540,9 @@ class Mover:
         # the same folder as seen from this machine: a video there means another copy
         if not taken and rec["folder"].rstrip("/").split("/")[-2:] == home.split("/")[-2:]:
             taken = os.path.isdir(rec["folder"]) and movie_files(rec["folder"], extensions)[0]
+        here = self.places.to_local(home)
+        if not taken and here and os.path.isdir(here):
+            taken = movie_files(here, extensions)[0]
         if taken:
             return "SKIPPED", f"there's already a movie in {home}"
         if self.moves >= self.limit:
@@ -426,6 +554,7 @@ class Mover:
         m.pop("rootFolderPath", None)
         self.radarr.call("PUT", f"movie/{m['id']}", params={"moveFiles": "true"}, body=m)
         rec["home"] = home
+        rec["at"] = here or home
         rec["date_may_differ"] = True
         return "MOVING BACK", f"{path} -> {home}"
 
@@ -461,7 +590,8 @@ def tidy(config, mcfg, record, folders, dry=False, yes=False):
         print("  tidy:    every movie on the record is where it was")
         return 0
     units, _ = find_units(folders, extensions)
-    empty = [f for f in folders if not any(root == f for _, _, root, _ in units)]
+    waiting = Places(config, mcfg).local           # the import folder is allowed to be empty
+    empty = [f for f in folders if f != waiting and not any(root == f for _, _, root, _ in units)]
     if empty:
         print(f"  tidy:    skipped, there are no movies in {', '.join(empty)} (drive not connected?)")
         return 0
@@ -488,6 +618,7 @@ def tidy(config, mcfg, record, folders, dry=False, yes=False):
         if same:
             if not dry:
                 r["folder"] = same[0]            # just moved within the library
+                r.pop("at", None)
             continue
         if places:
             refiled.append((k, r, f"now filed as {os.path.basename(places[0][1])}"))
@@ -576,7 +707,7 @@ def write_report(config, record):
                         *looks_like(r), r.get("note"), x.get("minutes"), x.get("video"), x.get("width"), x.get("height"),
                         " ".join(f"{a['language']}:{a['codec']}" for a in x.get("audio") or []),
                         " ".join(x.get("subtitles") or []), r["size"],
-                        done.get("moved_to") or done.get("tag") or r.get("left"), r["checked"], r["folder"]])
+                        done.get("moved_to") or done.get("tag") or r.get("left"), r["checked"], r.get("at") or r["folder"]])
     return txt, groups, good
 
 
@@ -734,17 +865,20 @@ def run(args, config):
         return not_ok(args, config, record)
     if args.tidy:
         print("MOGUL movie check  (tidy: names and sizes only, no movie is opened)")
-        tidy(config, mcfg, record, library.roots(config, args.path), args.dry_run, args.yes)
+        tidy(config, mcfg, record, Places(config, mcfg).folders(config, args), args.dry_run, args.yes)
         return 0 if args.dry_run else summary(config, record)
 
     moving = args.move or args.dry_run
     print("MOGUL movie check  (" + ("DRY RUN: nothing is checked, tagged or moved" if args.dry_run
           else "Radarr will tag and move the problems" if args.move
           else "only looking: nothing is tagged or moved, add --move for that") + ")")
-    mover = Mover(config, mcfg, args.dry_run) if moving else None
-    folders = library.roots(config, args.path)
+    places = Places(config, mcfg)
+    folders = places.folders(config, args)
+    mover = Mover(config, mcfg, args.dry_run, args.limit) if moving else None
     for f in folders:
-        print(f"  library: {f}")
+        print(f"  {'import: ' if f == places.local else 'library:'} {f}")
+    if places.local and moving:
+        print(f"  good ones from import go to {places.library}/<decade>")
     if record.movies and not args.path:
         tidy(config, mcfg, record, folders, args.dry_run)
     extensions = mcfg.get("extensions", ["mkv", "mp4", "avi"])
@@ -753,6 +887,8 @@ def run(args, config):
         imdb = store.load(library.imdb_map_path(config))
     except (OSError, ValueError):
         imdb = {}
+    if mover:
+        mover.in_lib = {t: p for t, _, _, p in units if t and not places.waiting(p)}
     units = [(t or imdb.get(i), p) for t, i, _, p in units]
     units = [(t, p) for t, p in units if t]
 
@@ -836,6 +972,20 @@ def run(args, config):
                         break
                     continue
                 rec["folder"], rec["title"] = path, title
+                if places.waiting(path) and (rec["result"] == "good" or rec.get("ok")):
+                    if mover:
+                        try:
+                            word, detail = mover.sort_good(rec, extensions)
+                        except (mover.error, SystemExit) as e:   # try again next run
+                            word, detail = "RADARR ERROR", str(e)[:200]
+                        left = None if word in ("SORTED", "SENT") else f"{word.lower()}: {detail}"
+                        if word not in ("SORTED", "SENT", "LEFT") and (left != rec.get("left") or args.dry_run):
+                            bar.print(f"{word:<13} {title}  {detail}")
+                        rec["left"] = left
+                        counts[{"LEFT": "good, left for next run", "SENT": "still being moved by Radarr",
+                                "SORTED": "sorted into the library"}.get(word, word.lower())] += 1
+                elif rec.get("at") and not (rec.get("radarr") or {}).get("moved_to"):
+                    rec.pop("at")                  # it got where it was going
                 if mover and wants_action(rec, mover.targets):
                     before = rec.get("radarr")
                     try:

@@ -177,6 +177,16 @@ pull_keep_folders = false
 #   check_radarr_review = "/qnap/mogul-review"    # not sure, and the length is off
 #   check_radarr_check  = "/qnap/mogul-check"     # not sure, but it plays and the length fits.
 #                                                 # Leave this one out = those stay put, only tagged
+# New movies can wait in an import folder until they're checked. With --move,
+# good ones then go to their decade folder (Radarr root folders like
+# <library>/1990-1999, by the year in the folder name) and problems to the
+# folders above. Radarr has to have the movie (import it there first).
+# Set both in mogul.local.toml, the same folder by its two names:
+#   check_import        = "/media/Movies/mogul-import"   # on this machine
+#   check_radarr_import = "/qnap/mogul-import"           # as Radarr sees it
+# Radarr's name for the library is worked out from those two. If it can't be:
+#   check_radarr_library = "/qnap/movies-library"
+check_max_good_moves = 0     # most good movies sorted into the library per run. 0 = no limit
 # Results. Private (not on GitHub): back it up.
 check_record = "mogul_userdata/movie/check.json"
 check_spots = 10             # how many spots to test in each movie

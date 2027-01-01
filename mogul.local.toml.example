@@ -31,6 +31,9 @@
 # check_radarr_review = "/qnap/mogul-review"
 # check_radarr_check = "/qnap/mogul-check"
 # check_max_moves = 5000
+# movie check: new movies wait here; good ones go to their decade folder
+# check_import = "/media/Movies/mogul-import"
+# check_radarr_import = "/qnap/mogul-import"
 
 [plex]
 # url = "http://192.168.1.10:32400"
